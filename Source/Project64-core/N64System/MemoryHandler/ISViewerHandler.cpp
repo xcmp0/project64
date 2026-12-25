@@ -65,8 +65,11 @@ bool ISViewerHandler::Write32(uint32_t Address, uint32_t Value, uint32_t Mask)
                 }
                 if (m_hLogFile != nullptr)
                 {
+                    // WriteFile has handed the line to the system already; Flush would wait for the disk
                     m_hLogFile->Write(m_Buffer, LineEnd);
+#ifndef _WIN32
                     m_hLogFile->Flush();
+#endif
                 }
                 g_Notify->ISViewerOutput(m_Buffer, LineEnd);
                 m_BufferPos -= LineEnd;
