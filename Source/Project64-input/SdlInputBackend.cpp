@@ -121,7 +121,7 @@ LRESULT CALLBACK CSdlInput::PumpWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     case WM_TIMER:
         if (wParam == kPumpTimerId && self->m_SdlInited)
         {
-            SDL_PumpEvents();
+            self->PumpEvents();
         }
         return 0;
     case WM_DESTROY:
@@ -430,10 +430,27 @@ void CSdlInput::SyncJoystickState(DEVICE_ENTRY & dev)
     FillJoyState(dev, dev.State.Joy);
 }
 
+// SDL learns of a joystick that came or went while it pumps, some time after Windows tells its windows,
+// and leaves the news in its queue; nobody else reads that queue, so it is emptied here
+void CSdlInput::PumpEvents(void)
+{
+    bool Changed = false;
+    SDL_Event Event;
+    SDL_PumpEvents();
+    while (SDL_PeepEvents(&Event, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) > 0)
+    {
+        Changed = Changed || Event.type == SDL_JOYDEVICEADDED || Event.type == SDL_JOYDEVICEREMOVED;
+    }
+    if (Changed && g_InputPlugin != nullptr)
+    {
+        g_InputPlugin->DevicesChanged();
+    }
+}
+
 void CSdlInput::UpdateDeviceData(void)
 {
+    PumpEvents();
     CGuard Guard(m_DeviceCS);
-    SDL_PumpEvents();
 
     DEVICE_MAP::iterator kit = m_Devices.find(m_GuidKeyboard);
     if (kit != m_Devices.end())
@@ -476,7 +493,7 @@ CSdlInput::ScanResult CSdlInput::ScanDevices(BUTTON & Button)
 {
     if (m_PumpHwnd == nullptr)
     {
-        SDL_PumpEvents();
+        PumpEvents();
     }
 
     ScanResult Result = SCAN_FAILED;

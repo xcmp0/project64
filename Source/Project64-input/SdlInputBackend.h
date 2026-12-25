@@ -1,7 +1,6 @@
 #pragma once
 #include <Project64-plugin-spec/Input.h>
 #include "Button.h"
-#include "DeviceNotification.h"
 #include "N64Controller.h"
 #include "Shortcuts.h"
 #include <Common/CriticalSection.h>
@@ -104,6 +103,7 @@ private:
         } State;
     };
 
+    void PumpEvents(void);
     void RefreshDeviceList(void);
     void CloseJoystickDevices(void);
     void SyncJoystickState(DEVICE_ENTRY & dev);
@@ -131,7 +131,6 @@ private:
     void ApplyPumpTimerInterval(void);
     static LRESULT CALLBACK PumpWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
-    DeviceNotification m_DeviceNotification;
     DEVICE_MAP m_Devices;
     CriticalSection m_DeviceCS;
     HINSTANCE m_hinst;
