@@ -143,6 +143,34 @@ DWORD ParseLine( LPSTR pszLine )
     return dwReturn;
 }
 
+// The device of a button or modifier from the settings. It gets an entry in g_devList even if it is not attached: it may come later
+static LPDEVICE GetParentDevice( BYTE bBtnType, GUID &gGUID, LPCTSTR pszDeviceName, BYTE bDeviceNr )
+{
+    int found = FindDeviceinList( gGUID );
+    if (found == -1)
+    {
+        if (bBtnType == DT_MOUSEBUTTON || bBtnType == DT_MOUSEAXE)
+            return &g_sysMouse;
+
+        if (bBtnType == DT_KEYBUTTON)
+        {
+            pszDeviceName = STRING_GUID_SYSKEYBOARD;
+            bDeviceNr = 0;
+            gGUID = GUID_SysKeyboard;
+            found = FindDeviceinList( gGUID );
+        }
+        else
+            found = FindDeviceinList( pszDeviceName, bDeviceNr, gGUID == GUID_NULL ); // Profiles have no GUID: any device of this name will do
+
+        if (found == -1 && (*pszDeviceName || gGUID != GUID_NULL))
+            found = AddDevice( pszDeviceName, bDeviceNr, gGUID );
+        if (found == -1)
+            return NULL;
+        gGUID = g_devList[found].guidInstance;
+    }
+    return &g_devList[found];
+}
+
 // Called immediately after ParseLine to assign values based on whatever the key name was
 // Notes: pszFFDevice may be overwritten with whatever is in pszLine; please make sure pszLine is not too big!
 bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevice, LPBYTE bFFDeviceNr, bool bIsInterface )
@@ -154,7 +182,6 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
     bool bReturn = true;
     LPCONTROLLER pController = NULL;    // Used when we're assigning things in the [Controller X] category
     LPSHORTCUTS pShortcuts = NULL;
-    unsigned int iLength = lstrlenA( pszLine ) / 2; // 2 hex characters correspond to one byte; thus iLength represents the length of pszLine after converting to bytes
 
     switch (dwSection)
     {
@@ -372,7 +399,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
         break;
 
     case CHK_FFDEVICENR:
-        if( pController && bFFDeviceNr && ( iLength >= sizeof(BYTE) ))
+        if( pController && bFFDeviceNr )
         {
             *bFFDeviceNr = atoi( pszLine );
             return true;
@@ -404,10 +431,7 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
 
     case CHK_DINPUTNR:
         gGUID = GUID_NULL;  // Invalidate current GUID
-        if( iLength >= sizeof(BYTE) )
-        {
-            TexttoHexA( pszLine, &bDeviceNr, sizeof(BYTE) );
-        }
+        bDeviceNr = atoi( pszLine );
         break;
     case CHK_DINPUTGUID:
         if (StringtoGUIDA(&gGUID, pszLine))
@@ -444,46 +468,9 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
                 controlnum = (int)(dwSection - CHK_CONTROLLER_1);   // Hack: Assume our hash reproduces these linearly
             }
 
-            // Now we need to assign a parent device. If we have a valid gGUID, we'll use that
-            int found = FindDeviceinList(gGUID);
-            if (found != -1)
-                btnWorking.parentDevice = &g_devList[found];
-            else
-            {
-                // Otherwise, we do the following in order:
-                // 1. If bBtnType is of type DT_MOUSEBUTTON or DT_MOUSEAXE, set gGUID to that of g_sysMouse (ignoring the given name and number)
-                if ( btnWorking.bBtnType == DT_MOUSEBUTTON || btnWorking.bBtnType == DT_MOUSEAXE )
-                {
-                    btnWorking.parentDevice = &g_sysMouse;
-                }
-                // 2. If bBtnType is of type DT_KEYBUTTON, set gGUID to that of SysKeyboard
-                else if ( btnWorking.bBtnType == DT_KEYBUTTON )
-                {
-                    gGUID = GUID_SysKeyboard;
-                    found = FindDeviceinList(gGUID);
-                    if (found != -1)
-                        btnWorking.parentDevice = &g_devList[found];
-                    else
-                        btnWorking.parentDevice = NULL;
-                }
-                // 3. Otherwise, look up the name and number using FindDeviceinList, and set gGUID to that
-                else
-                {
-                    found = FindDeviceinList(pszDeviceName, bDeviceNr, true);
-                    if (found != -1)
-                    {
-                        gGUID = g_devList[found].guidInstance;
-                        btnWorking.parentDevice = &g_devList[found];
-                    }
-                    else
-                    {
-                        DebugWrite(_T("ProcessKey: couldn't find a device in g_devList for %s %d\n"), pszDeviceName, bDeviceNr);
-                        gGUID = GUID_NULL;
-                        btnWorking.parentDevice = NULL;
+            btnWorking.parentDevice = GetParentDevice( btnWorking.bBtnType, gGUID, pszDeviceName, bDeviceNr );
+            if (btnWorking.parentDevice == NULL)
                 return false;
-                    }
-                }
-            }
 
             if (pShortcuts)
             {
@@ -548,46 +535,9 @@ bool ProcessKey( DWORD dwKey, DWORD dwSection, LPCSTR pszLine, LPTSTR pszFFDevic
             modWorking.fStatus = tStatus;
             modWorking.dwSpecific = tSpecific; // Looks stupid, but unsigned int might not always be DWORD32
 
-            // Now we need to assign a parent device. If we have a valid gGUID, we'll use that
-            int found = FindDeviceinList(gGUID);
-            if (found != -1)
-                modWorking.btnButton.parentDevice = &g_devList[found];
-            else
-            {
-                // Otherwise, we do the following in order:
-                // 1. If bBtnType is of type DT_MOUSEBUTTON or DT_MOUSEAXE, set gGUID to that of g_sysMouse (ignoring the given name and number)
-                if ( modWorking.btnButton.bBtnType == DT_MOUSEBUTTON || modWorking.btnButton.bBtnType == DT_MOUSEAXE )
-                {
-                    modWorking.btnButton.parentDevice = &g_sysMouse;
-                }
-                // 2. If bBtnType is of type DT_KEYBUTTON, set gGUID to that of SysKeyboard
-                else if ( modWorking.btnButton.bBtnType == DT_KEYBUTTON )
-                {
-                    gGUID = GUID_SysKeyboard;
-                    int found = FindDeviceinList(gGUID);
-                    if (found != -1)
-                        modWorking.btnButton.parentDevice = &g_devList[found];
-                    else
-                        modWorking.btnButton.parentDevice = NULL;
-                }
-                // 3. Otherwise, look up the name and number using FindDeviceinList, and set gGUID to that
-                else
-                {
-                    found = FindDeviceinList(pszDeviceName, bDeviceNr, true);
-                    if (found != -1)
-                    {
-                        gGUID = g_devList[found].guidInstance;
-                        modWorking.btnButton.parentDevice = &g_devList[found];
-                    }
-                    else
-                    {
-                        DebugWrite(_T("ProcessKey: couldn't find a device in g_devList for %s %d\n"), pszDeviceName, bDeviceNr);
-                        gGUID = GUID_NULL;
-                        modWorking.btnButton.parentDevice = NULL;
-                    return false;
-                    }
-                }
-            }
+            modWorking.btnButton.parentDevice = GetParentDevice( modWorking.btnButton.bBtnType, gGUID, pszDeviceName, bDeviceNr );
+            if (modWorking.btnButton.parentDevice == NULL)
+                return false;
 
             // Bounds check on control number and buttonID
             if ( (controlnum < 0) || (controlnum > 3) )
@@ -1561,65 +1511,41 @@ void DumpControllerSettings(FILE * fFile, int i, bool bIsINI)
 }
 
 // Private function, called by StoreConfigToINI to dump cached button strings to file
+// The lines that name the device of the buttons after them; the INI has its GUID too, which tells devices of the same name apart
+static void DumpDevice(FILE * fFile, LPCTSTR pszProductName, BYTE bProductCounter, REFGUID guid, bool bIsINI)
+{
+    char szBuf[DEFAULT_BUFFER];
+    TCHAR_TO_CHAR( szBuf, pszProductName, DEFAULT_BUFFER );
+    fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szBuf);
+    fprintf(fFile, STRING_INI_DINPUTNR "=%d\n", bProductCounter);
+    if (bIsINI)
+    {
+        GUIDtoStringA(szBuf, guid);
+        fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szBuf);
+    }
+}
+
 void DumpStreams(FILE * fFile, string strMouse, string strDevs[], string strNull, bool bIsINI)
 {
-    // Dump all streams to file, with appropriate DInput lines and name comment
-    char szANSIBuf[DEFAULT_BUFFER];
+    // Dump all streams to file, with appropriate DInput lines
     if (!(strMouse.empty()))
     {
-        TCHAR_TO_CHAR( szANSIBuf, g_sysMouse.szProductName, DEFAULT_BUFFER );
-        if (bIsINI)
-        {
-            fprintf(fFile, "# %s\n", szANSIBuf);
-            char szGUID[DEFAULT_BUFFER];
-            GUIDtoStringA(szGUID, g_sysMouse.guidInstance);
-            fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
-        }
-        else
-        {
-            fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szANSIBuf);
-            fprintf(fFile, STRING_INI_DINPUTNR "=%d\n", 0);
-        }
+        DumpDevice(fFile, g_sysMouse.szProductName, 0, g_sysMouse.guidInstance, bIsINI);
         fputs(strMouse.c_str(), fFile);
     }
     if (!(strNull.empty()))
     {
         fputs("# NOT ASSIGNED\n", fFile);
-        if (bIsINI)
-        {
-            char szGUID[DEFAULT_BUFFER];
-            GUIDtoStringA(szGUID, GUID_NULL);
-            fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
-        }
-        else
-        {
-            fprintf(fFile, STRING_INI_DINPUTNAME "=\n");    // Leave blank
-            fprintf(fFile, STRING_INI_DINPUTNR "=\n");
-        }
+        DumpDevice(fFile, _T(""), 0, GUID_NULL, bIsINI);
         fputs(strNull.c_str(), fFile);
     }
     for (int i = 0; i < g_nDevices; i++)
     {
         if (!(strDevs[i].empty()))
-            {
-                TCHAR_TO_CHAR( szANSIBuf, g_devList[i].szProductName, DEFAULT_BUFFER );
-                if (bIsINI)
-                {
-                    if (g_devList[i].bProductCounter > 0)
-                        fprintf(fFile, "# %s %d\n", szANSIBuf, g_devList[i].bProductCounter);
-                    else
-                        fprintf(fFile, "# %s\n", szANSIBuf);
-                    char szGUID[DEFAULT_BUFFER];
-                    GUIDtoStringA(szGUID, g_devList[i].guidInstance);
-                    fprintf(fFile, STRING_INI_DINPUTGUID "=%s\n", szGUID);
-                }
-                else
-                {
-                    fprintf(fFile, STRING_INI_DINPUTNAME "=%s\n", szANSIBuf);
-                    fprintf(fFile, STRING_INI_DINPUTNR "=%d\n", g_devList[i].bProductCounter);
-                }
-                fputs(strDevs[i].c_str(), fFile);
-            }
+        {
+            DumpDevice(fFile, g_devList[i].szProductName, g_devList[i].bProductCounter, g_devList[i].guidInstance, bIsINI);
+            fputs(strDevs[i].c_str(), fFile);
+        }
     }
 }
 

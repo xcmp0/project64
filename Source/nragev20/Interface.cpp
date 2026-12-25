@@ -91,16 +91,7 @@ BOOL CALLBACK MainDlgProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam )
             for( i = 0; i < 4; ++i )
                 DeleteControllerSettings( i );
 
-            EnterCriticalSection( &g_critical );    // Block because the InitiateControllers code may still be running
-            if( !g_strEmuInfo.fInitialisedPlugin )
-            {
-                LoadConfigFromINI();
-            }
-
             GetCurrentConfiguration();
-
-            LeaveCriticalSection( &g_critical );
-
 
             g_hMainDialog = hDlg;
 
@@ -982,7 +973,7 @@ BOOL CALLBACK DevicesTabProc( HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam
                         if (pcController->aButton[i].bBtnType == DT_JOYAXE)
                             lpDevice = pcController->aButton[i].parentDevice;
 
-                    if (lpDevice != nullptr) {
+                    if (lpDevice != nullptr && lpDevice->didHandle) {
                         HRESULT hr = lpDevice->didHandle->Poll();
                         if (FAILED(hr)) {
                             hr = lpDevice->didHandle->Acquire();
@@ -3776,7 +3767,7 @@ bool GetButtonText( const BUTTON& btnButton, LPTSTR Buffer )
     case DT_KEYBUTTON:
         LoadString( g_hResourceDLL, iDevice[2], a, 16 );
         // TODO: This is great! Can we do this for all of them?
-        if (btnButton.parentDevice->didHandle->GetObjectInfo(&didoi, btnButton.bOffset, DIPH_BYOFFSET) == DI_OK)
+        if (btnButton.parentDevice->didHandle && btnButton.parentDevice->didHandle->GetObjectInfo(&didoi, btnButton.bOffset, DIPH_BYOFFSET) == DI_OK)
             Text[1] = didoi.tszName;
         else
         LoadString( g_hResourceDLL, IDS_C_UNKNOWN, b, 16 );
@@ -4031,6 +4022,9 @@ DWORD ScanGamePad ( LPDEVICE lpDevice, LPDWORD lpdwCounter, LPBUTTON pButton, in
 // *apDirectInputDevices is an array of only 2 devices; sys keyboard, sys mouse
 DWORD ScanDevices( LPDWORD lpdwCounter, LPBUTTON pButton )
 {
+    if( DevicesChanged() )
+        FindDevices();
+
     // Do all our polling first, this ensures consistency (i.e. every device always gets polled at same interval)
 /*  if( g_sysKeyboard.didHandle )
     {

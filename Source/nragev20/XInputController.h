@@ -28,27 +28,13 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 #ifndef _XINPUTCONTROLLER_H
 #define _XINPUTCONTROLLER_H
 
-//#include <wmsstd.h> <-- only needed for SAFE_RELEASE(x)
-
 // Fixes undefined FILE, etc. type errors in MSVC 2010 build -- cxd4
 #include <stdio.h>
 
-#ifndef SAFE_RELEASE        // When Windows Media Device M? is not present
-#define SAFE_RELEASE(x) \
-   if(x != NULL)        \
-   {                    \
-      x->Release();     \
-      x = NULL;         \
-   }
-#endif
-
-
-// Enum each PNP device using WMI and check each device ID to see if it contains
-// "IG_" (ex. "VID_045E&PID_028E&IG_00").  If it does, then it's an XInput device
-// Unfortunately this information can not be found by just using DirectInput
-
+// Is the device with this product GUID (from DirectInput) an XInput device?
 BOOL IsXInputDevice( const GUID* pGuidProductFromDirectInput );
-//END conde from ...
+// A number that changes when an input device is attached or taken away
+ULONGLONG RawDevicesState();
 
 /*
 XInput header for N-Rage Plugin, by tecnicors.

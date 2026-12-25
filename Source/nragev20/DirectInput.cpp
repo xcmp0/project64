@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 #include <algorithm>
 #include <math.h>
+#include <vector>
 
 #include <initguid.h>
 #include <cguid.h>
@@ -49,9 +50,17 @@ LPDIRECTINPUT8  g_pDIHandle = NULL;                                             
 // DIMOUSESTATE2 g_msMouseState = { 0, 0, 0 };                                          // Store our mouse state data between reads (because every time we read data, it resets the device data)
 // Moved to g_sysMouse.stateAs...
 
+static ULONGLONG g_rawDevices = 0;      // RawDevicesState at the last FindDevices
+
 // Update device data tables (so we only have to poll and read the devices once).  This is called by GetKeys and ReadController.
 void GetDeviceDatas()
 {
+    if( DevicesChanged() )
+    {
+        FindDevices();
+        PrepareInputDevices();
+    }
+
     HRESULT hr;
 
 /*  if( g_sysKeyboard.didHandle )
@@ -643,8 +652,7 @@ BOOL CALLBACK EnumGetEffectTypes( LPCDIEFFECTINFO pdei, LPVOID pvRef )
 }
 
 // Called by the DirectInput enumerator for each attached DI device.  We use it to make a list of devices.
-// EnumMakeDeviceList has been rewritten (comment by rabid)
-BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef )
+static BOOL CALLBACK EnumAttachedDevices( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef )
 {
     switch (GET_DIDEVICE_TYPE(lpddi->dwDevType)) {
     // We don't need to do anything with these generic devices
@@ -664,49 +672,100 @@ BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef )
         break;
     }
 
-    if (IsEqualGUID(g_sysMouse.guidInstance, lpddi->guidInstance))
-        return DIENUM_CONTINUE;
+    if (!IsEqualGUID(g_sysMouse.guidInstance, lpddi->guidInstance))
+        ((std::vector<DIDEVICEINSTANCE> *)pvRef)->push_back( *lpddi );
+    return DIENUM_CONTINUE;
+}
 
-    for (int i = 0; i < g_nDevices; i++)
-        if (IsEqualGUID(g_devList[i].guidInstance, lpddi->guidInstance))
-            return ( g_nDevices < ARRAYSIZE(g_devList) ) ? DIENUM_CONTINUE : DIENUM_STOP;
+// True after input devices came or went, once there was no change for a second. Looks only every second, so it can be asked at every read
+bool DevicesChanged()
+{
+    static DWORD dwLastTime = 0;
+    static ULONGLONG last = 0;
 
-    if (g_nDevices < ARRAYSIZE(g_devList)) // Our buffer isn't full yet and the device doesn't already exist in our table
+    if( GetTickCount() - dwLastTime < 1000 )
+        return false;
+    dwLastTime = GetTickCount();
+
+    ULONGLONG before = last;
+    last = RawDevicesState();
+    return last == before && last != g_rawDevices;
+}
+
+// Adds an entry to g_devList, for a device that is attached or only named in the settings. Returns its index, -1 if the list is full
+int AddDevice( LPCTSTR pszProductName, BYTE bProductCounter, REFGUID guidInstance )
+{
+    if( g_nDevices == ARRAYSIZE(g_devList) )
+        return -1;
+
+    DEVICE &device = g_devList[g_nDevices];
+    lstrcpyn( device.szProductName, pszProductName, MAX_PATH );
+    device.bProductCounter = bProductCounter;
+    device.guidInstance = guidInstance;
+    device.dwDevType = DI8DEVTYPE_JOYSTICK;
+    device.bEffType = lstrcmp( pszProductName, TEXT( STRING_ADAPTOID )) ? RUMBLE_NONE : RUMBLE_DIRECT;
+    return g_nDevices++;
+}
+
+static void OpenDevice( DEVICE &device, const DIDEVICEINSTANCE &attached )
+{
+    lstrcpyn( device.szProductName, attached.tszProductName, MAX_PATH );
+    device.dwDevType = attached.dwDevType;
+    if( GetInputDevice( g_strEmuInfo.hMainWindow, device.didHandle, attached.guidInstance, attached.dwDevType, DIB_DEVICE ))
+        device.didHandle->EnumEffects( EnumGetEffectTypes, &device.bEffType, DIEFT_ALL );
+}
+
+// Opens the attached devices for the entries of g_devList and adds entries for the others. Called after the settings were read, and
+// again when devices came or went: an entry keeps its place, because buttons point to it, and waits for its device
+void FindDevices()
+{
+    std::vector<DIDEVICEINSTANCE> attached;
+    bool fAttached[ARRAYSIZE(g_devList)] = { false };
+
+    g_rawDevices = RawDevicesState();
+    g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumAttachedDevices, &attached, DIEDFL_ATTACHEDONLY );
+
+    for( const DIDEVICEINSTANCE &did : attached )
     {
-        lstrcpyn( g_devList[g_nDevices].szProductName, lpddi->tszProductName, MAX_PATH );
-        g_devList[g_nDevices].dwDevType = lpddi->dwDevType;
-        g_devList[g_nDevices].guidInstance = lpddi->guidInstance;
-
-        g_devList[g_nDevices].bProductCounter = 0; // Counting similar devices
-        for( int i = 0; i < g_nDevices; ++i )
+        int i = FindDeviceinList( did.guidInstance );
+        if( i != -1 )
         {
-            if( !lstrcmp( lpddi->tszProductName, g_devList[i].szProductName ))
-            {
-                if( g_devList[g_nDevices].bProductCounter == 0 )
-                {
-                    g_devList[g_nDevices].bProductCounter = 2;
-                    if( g_devList[i].bProductCounter == 0 )
-                        g_devList[i].bProductCounter = 1;
-                }
-                else
-                    g_devList[g_nDevices].bProductCounter++; // Give them instance numbers
-            }
+            OpenDevice( g_devList[i], did );
+            fAttached[i] = true;
         }
-        if( !lstrcmp( lpddi->tszProductName, TEXT( STRING_ADAPTOID )))
-            g_devList[g_nDevices].bEffType = RUMBLE_DIRECT;
-        else
-            g_devList[g_nDevices].bEffType = RUMBLE_NONE;
-
-        if ( GetInputDevice(g_strEmuInfo.hMainWindow, g_devList[g_nDevices].didHandle, lpddi->guidInstance, lpddi->dwDevType, DIB_DEVICE) )
-        {
-            g_devList[g_nDevices].didHandle->EnumEffects( EnumGetEffectTypes, &g_devList[g_nDevices].bEffType, DIEFT_ALL );
-            g_nDevices++;
-        }
-        else
-            ZeroMemory(&g_devList[g_nDevices], sizeof(DEVICE));
     }
 
-    return ( g_nDevices < ARRAYSIZE(g_devList) ) ? DIENUM_CONTINUE : DIENUM_STOP;
+    for( const DIDEVICEINSTANCE &did : attached )
+    {
+        if( FindDeviceinList( did.guidInstance ) != -1 )
+            continue;
+
+        // The same device has another GUID on another port: it gets the entry of its name that waits
+        int found = -1, nSame = 0;
+        for( int i = 0; i < g_nDevices; i++ )
+        {
+            if( lstrcmp( did.tszProductName, g_devList[i].szProductName ))
+                continue;
+            if( found == -1 && !fAttached[i] )
+                found = i;
+            if( g_devList[i].bProductCounter == 0 )
+                g_devList[i].bProductCounter = 1;
+            nSame = max<int>( nSame, g_devList[i].bProductCounter );
+        }
+        if( found == -1 )
+            found = AddDevice( did.tszProductName, nSame ? nSame + 1 : 0, did.guidInstance ); // Give them instance numbers
+        if( found == -1 )
+            break;
+
+        for( int i = 0; i < ARRAYSIZE(g_pcControllers); i++ )
+        {
+            if( g_pcControllers[i].guidFFDevice != GUID_NULL && g_pcControllers[i].guidFFDevice == g_devList[found].guidInstance )
+                g_pcControllers[i].guidFFDevice = did.guidInstance;
+        }
+        g_devList[found].guidInstance = did.guidInstance;
+        OpenDevice( g_devList[found], did );
+        fAttached[found] = true;
+    }
 }
 
 // Called by an enumerator in GetInputDevice to determine if a device is attached at all
@@ -817,6 +876,7 @@ bool GetInputDevice( HWND hWnd, LPDIRECTINPUTDEVICE8 &lpDirectInputDevice, GUID 
         if (!Success)
         {
             DebugWriteA("GetInputDevice: SetCooperativeLevel failed\n");
+            ReleaseDevice( lpDirectInputDevice );
         }
     }
     else

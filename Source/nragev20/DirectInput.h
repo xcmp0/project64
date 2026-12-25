@@ -37,7 +37,9 @@ void InitMouse();
 void GetDeviceDatas();
 bool GetNControllerInput ( const int indexController, LPDWORD pdwData );
 
-BOOL CALLBACK EnumMakeDeviceList( LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef );
+bool DevicesChanged();
+int AddDevice( LPCTSTR pszProductName, BYTE bProductCounter, REFGUID guidInstance );
+void FindDevices();
 
 bool IsBtnPressed(BUTTON btnButton);
 bool GetInputDevice( HWND hWnd, LPDIRECTINPUTDEVICE8 &lpDirectInputDevice, GUID gGuid, DWORD dwDevType, DWORD dwCooperativeLevel );

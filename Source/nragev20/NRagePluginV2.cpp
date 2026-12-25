@@ -208,16 +208,15 @@ EXPORT void CALL DllConfig ( HWND hParent )
     if( !prepareHeap())
         return;
 
-    if( !g_pDIHandle )
+    if( InitDirectInput( hParent ))
     {
-        if( InitDirectInput( hParent ))
-        {
-            EnterCriticalSection ( &g_critical );
-            InitMouse();
-            g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
-            LeaveCriticalSection ( &g_critical );
-            DebugWriteA("InitDirectInput run in DllConfig, g_nDevices=%d\n", g_nDevices);
-        }
+        EnterCriticalSection ( &g_critical );    // Block because the InitiateControllers code may still be running
+        InitMouse();
+        if( !g_strEmuInfo.fInitialisedPlugin )
+            LoadConfigFromINI();
+        FindDevices();
+        LeaveCriticalSection ( &g_critical );
+        DebugWriteA("InitDirectInput run in DllConfig, g_nDevices=%d\n", g_nDevices);
     }
 
     if (g_hXInputDLL == NULL)
@@ -351,19 +350,9 @@ EXPORT void CALL InitiateControllers(
 
     // The emulator expects us to tell what controllers are plugged in and what their paks are at this point
 
-    if( !g_pDIHandle ) // If we don't have a DirectInput handle, we need to make one, attach it to the main window (so it will die if our emulator dies), and enumerate devices
-    {
-        if( InitDirectInput( g_strEmuInfo.hMainWindow ))
-        {
-            EnterCriticalSection ( &g_critical );
-            InitMouse();
-            g_pDIHandle->EnumDevices( DI8DEVCLASS_ALL, EnumMakeDeviceList, NULL, DIEDFL_ATTACHEDONLY );
-            LeaveCriticalSection ( &g_critical );
-            DebugWriteA("InitDirectInput run in InitiateControllers, g_nDevices=%d\n", g_nDevices);
-        }
-        else
-            return;
-    }
+    // We need a DirectInput handle, attached to the main window (so it will die if our emulator dies)
+    if( !InitDirectInput( g_strEmuInfo.hMainWindow ))
+        return;
 
     if (g_hXInputDLL == NULL)
     {
@@ -380,6 +369,8 @@ EXPORT void CALL InitiateControllers(
     int iDevice;
 
     EnterCriticalSection( &g_critical );
+
+    InitMouse();
 
     // ZeroMemory( g_apFFDevice, sizeof(g_apFFDevice) ); // No, we'll reinitialize the existing reference if it's already loaded
     // ZeroMemory( g_apdiEffect, sizeof(g_apdiEffect) ); // No, we'll release it with CloseControllerPak
@@ -403,6 +394,9 @@ EXPORT void CALL InitiateControllers(
         LoadShortcutsFromResource(false);
     }
 
+    FindDevices();
+    DebugWriteA("InitiateControllers: g_nDevices=%d\n", g_nDevices);
+
     // Init: Find force feedback devices and initialize
     for( int i = 0; i < 4; i++ )
     {
@@ -418,7 +412,7 @@ EXPORT void CALL InitiateControllers(
 
             // Search for right controller
             iDevice = FindDeviceinList( g_pcControllers[i].guidFFDevice );
-            if( iDevice != -1 && g_devList[iDevice].bEffType )
+            if( iDevice != -1 && ( g_devList[iDevice].bEffType || !g_devList[iDevice].didHandle )) // One that is not attached may come later
             {
                 DebugWriteA("Rumble device set, ");
             }
