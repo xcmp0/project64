@@ -1,7 +1,6 @@
-#include "stdafx.h"
-
 #include "RomInformation.h"
 #include <Project64-core/N64System/N64Disk.h>
+#include <Project64-core/N64System/N64Rom.h>
 
 // Declared as a friend of RomInformation; a friend declaration alone is not visible here
 DWORD CALLBACK RomInfoProc(HWND, DWORD, WPARAM, LPARAM);
@@ -76,7 +75,7 @@ void RomInformation::DisplayInformation(HWND hParent) const
     DialogBoxParam(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDD_Rom_Information), hParent, (DLGPROC)RomInfoProc, (LPARAM)this);
 }
 
-DWORD CALLBACK RomInfoProc(HWND hDlg, DWORD uMsg, WPARAM wParam, LPARAM lParam)
+DWORD CALLBACK RomInformation::RomInfoProc(HWND hDlg, DWORD uMsg, WPARAM wParam, LPARAM lParam)
 {
     switch (uMsg)
     {

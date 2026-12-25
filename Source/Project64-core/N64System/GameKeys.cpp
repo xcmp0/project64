@@ -1,9 +1,10 @@
-#include "stdafx.h"
-
+#include <Common/Trace.h>
 #include <Common/path.h>
 #include <Project64-core/N64System/GameKeys.h>
+#include <Project64-core/Settings.h>
 #include <Project64-core/Settings/SettingType/SettingsType-Application.h>
 #include <Project64-core/Settings/SettingType/SettingsType-RDBUser.h>
+#include <Project64-core/TraceModulesProject64.h>
 
 void SaveGameKeys(const char * GameName, const char * DatabaseKey)
 {

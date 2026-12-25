@@ -66,6 +66,11 @@ union COP0EntryHi
     } Raw;
 };
 
+enum CACHE_COHERENCY : unsigned
+{
+    CacheCoherency_Uncached = 2,
+};
+
 enum PRIVILEGE_MODE : unsigned
 {
     PrivilegeMode_Kernel,
@@ -412,17 +417,6 @@ enum
     SP_STATUS_SIG7 = 0x4000,      // Bit 14: Signal 7 set
 };
 
-class CRegName
-{
-public:
-    static const char * GPR[32];
-    static const char * GPR_Hi[32];
-    static const char * GPR_Lo[32];
-    static const char * Cop0[32];
-    static const char * FPR[32];
-    static const char * FPR_Ctrl[32];
-};
-
 class CN64System;
 class CSystemEvents;
 class CTLB;
@@ -488,6 +482,8 @@ public:
     void TriggerAddressException(uint64_t Address, uint32_t ExceptionCode);
     void TriggerException(uint32_t ExceptionCode, uint32_t Coprocessor = 0);
 
+    bool Cop0Usable() const;
+    bool InterruptPending() const;
     uint64_t Cop0_MF(COP0Reg Reg);
     void Cop0_MT(COP0Reg Reg, uint64_t Value);
     void Cop1_CT(uint32_t Reg, uint32_t Value);

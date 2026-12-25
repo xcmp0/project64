@@ -83,6 +83,10 @@ void TestNotification::BreakPoint(const char * FileName, int32_t LineNumber)
     TestFail(FileName, LineNumber, "core breakpoint");
 }
 
+void TestNotification::ISViewerOutput(const char * /*Text*/, size_t /*Length*/) const
+{
+}
+
 void TestNotification::AppInitDone(void)
 {
 }

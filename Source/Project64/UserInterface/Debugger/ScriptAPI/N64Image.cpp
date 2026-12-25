@@ -1,6 +1,5 @@
-#include "stdafx.h"
-
 #include "N64Image.h"
+#include <algorithm>
 
 struct ImgFormatInfo
 {
@@ -71,7 +70,7 @@ int CN64Image::Init(int format, size_t width, size_t height,
         }
         else
         {
-            m_PaletteData.resize(min(paletteDataSize, maxPaletteSize));
+            m_PaletteData.resize((std::min)(paletteDataSize, maxPaletteSize));
             memcpy(m_PaletteData.data(), paletteData, m_PaletteData.size());
         }
     }
@@ -135,7 +134,7 @@ uint16_t * CN64Image::PalettePtr(size_t index)
 void * CN64Image::TexelPtr(size_t index)
 {
     size_t offset = (index * m_PixelSize) / 8;
-    if (offset + max(1, (m_PixelSize / 8)) > m_PixelData.size())
+    if (offset + (std::max)((size_t)1, (size_t)m_PixelSize / 8) > m_PixelData.size())
     {
         return nullptr;
     }

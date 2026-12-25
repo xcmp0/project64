@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/StdString.h>
 #include <Project64-core/N64System/N64Types.h>
 #include <Project64-core/N64System/Recompiler/RegInfo.h>
 #include <Project64-core/N64System/Recompiler/asmjit.h>
@@ -26,6 +27,7 @@ enum ExitReason
     ExitReason_AddressErrorExceptionWrite32,
     ExitReason_IllegalInstruction,
     ExitReason_Exception,
+    ExitReason_TestTimer,
 };
 
 struct CExitInfo

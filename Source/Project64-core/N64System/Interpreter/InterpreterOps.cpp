@@ -1,17 +1,9 @@
-#include "stdafx.h"
-
+#include "InterpreterOps.h"
 #include <Project64-core/Debugger.h>
-#include <Project64-core/Logging.h>
-#include <Project64-core/N64System/Interpreter/InterpreterOps.h>
-#include <Project64-core/N64System/Mips/MemoryVirtualMem.h>
-#include <Project64-core/N64System/Mips/R4300iInstruction.h>
-#include <Project64-core/N64System/Mips/SystemTiming.h>
-#include <Project64-core/N64System/Mips/TLB.h>
 #include <Project64-core/N64System/N64System.h>
 #include <Project64-core/N64System/SystemGlobals.h>
-#include <fenv.h>
-#include <float.h>
-#include <math.h>
+#include <Project64-core/Notification.h>
+#include <Project64-core/Settings/LoggingSettings.h>
 
 extern "C"
 {
@@ -50,7 +42,7 @@ R4300iOp::R4300iOp(CN64System & System, bool Force32bit) :
     m_InstructionMemory(nullptr),
     m_InstructionPtr(nullptr)
 {
-    m_Opcode.Value = 0;
+    m_Opcode.Reset(0, 0);
     BuildInterpreter(Force32bit);
 }
 
@@ -94,6 +86,7 @@ void R4300iOp::ExecuteOps(uint32_t Cycles)
     int32_t & NextTimer = *g_NextTimer;
     bool CheckTimer = false;
     bool updateInstructionMemory = true;
+    const bool EmulateCache = m_MMU.CacheEnabled();
     m_InstructionRegion = (uint64_t)-1;
 
     while (!Done && Cycles > 0)
@@ -103,7 +96,19 @@ void R4300iOp::ExecuteOps(uint32_t Cycles)
             UpdateInstructionMemory();
             updateInstructionMemory = false;
         }
-        m_Opcode.Value = *m_InstructionPtr;
+        uint64_t FetchAddress = m_PROGRAM_COUNTER;
+        uint32_t * FetchPtr = m_InstructionPtr;
+        if (m_TLB.ReverseEndian())
+        {
+            FetchAddress ^= 4;
+            FetchPtr = (uint32_t *)((uintptr_t)FetchPtr ^ 4);
+        }
+        uint32_t OpcodeValue;
+        if (!EmulateCache || !m_MMU.InstructionCacheFetch(FetchAddress, OpcodeValue))
+        {
+            OpcodeValue = *FetchPtr;
+        }
+        m_Opcode.Reset(m_PROGRAM_COUNTER, OpcodeValue);
         if (g_DebugSettings.haveDebugger)
         {
             if (g_DebugSettings.haveExecutionBP && g_Debugger->ExecutionBP((uint32_t)m_PROGRAM_COUNTER))
@@ -166,6 +171,7 @@ void R4300iOp::ExecuteOps(uint32_t Cycles)
             PipelineStage = PIPELINE_STAGE_PERMLOOP_DELAY_DONE;
             break;
         case PIPELINE_STAGE_JUMP:
+            m_System.m_BranchInDelaySlotPC = CN64System::NoBranchInDelaySlot;
             CheckTimer = (JumpToLocation < m_PROGRAM_COUNTER - 4 || TestTimer);
             m_PROGRAM_COUNTER = JumpToLocation;
             PipelineStage = PIPELINE_STAGE_NORMAL;
@@ -191,6 +197,7 @@ void R4300iOp::ExecuteOps(uint32_t Cycles)
             break;
         case PIPELINE_STAGE_JUMP_DELAY_SLOT:
             PipelineStage = PIPELINE_STAGE_JUMP;
+            m_System.m_BranchInDelaySlotPC = m_PROGRAM_COUNTER - 4;
             m_PROGRAM_COUNTER = JumpToLocation;
             JumpToLocation = JumpDelayLocation;
             updateInstructionMemory = true;
@@ -225,6 +232,11 @@ void R4300iOp::REGIMM()
 
 void R4300iOp::COP0()
 {
+    if (!m_Reg.Cop0Usable())
+    {
+        m_Reg.TriggerException(EXC_CPU, 0);
+        return;
+    }
     (this->*Jump_CoP0[m_Opcode.rs])();
 }
 
@@ -303,9 +315,9 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_Opcode[25] = &R4300iOp::DADDIU;
     Jump_Opcode[26] = &R4300iOp::LDL;
     Jump_Opcode[27] = &R4300iOp::LDR;
-    Jump_Opcode[28] = &R4300iOp::UnknownOpcode;
-    Jump_Opcode[29] = &R4300iOp::UnknownOpcode;
-    Jump_Opcode[30] = &R4300iOp::UnknownOpcode;
+    Jump_Opcode[28] = &R4300iOp::ReservedInstruction;
+    Jump_Opcode[29] = &R4300iOp::ReservedInstruction;
+    Jump_Opcode[30] = &R4300iOp::ReservedInstruction;
     Jump_Opcode[31] = &R4300iOp::ReservedInstruction;
     Jump_Opcode[32] = Force32bit ? &R4300iOp::LB_32 : &R4300iOp::LB;
     Jump_Opcode[33] = Force32bit ? &R4300iOp::LH_32 : &R4300iOp::LH;
@@ -325,43 +337,43 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_Opcode[47] = &R4300iOp::CACHE;
     Jump_Opcode[48] = Force32bit ? &R4300iOp::LL_32 : &R4300iOp::LL;
     Jump_Opcode[49] = Force32bit ? &R4300iOp::LWC1_32 : &R4300iOp::LWC1;
-    Jump_Opcode[50] = &R4300iOp::UnknownOpcode;
-    Jump_Opcode[51] = &R4300iOp::UnknownOpcode;
+    Jump_Opcode[50] = &R4300iOp::CPO2_INVALID_OP;
+    Jump_Opcode[51] = &R4300iOp::ReservedInstruction;
     Jump_Opcode[52] = Force32bit ? &R4300iOp::LLD_32 : &R4300iOp::LLD;
     Jump_Opcode[53] = Force32bit ? &R4300iOp::LDC1_32 : &R4300iOp::LDC1;
-    Jump_Opcode[54] = &R4300iOp::UnknownOpcode;
+    Jump_Opcode[54] = &R4300iOp::CPO2_INVALID_OP;
     Jump_Opcode[55] = Force32bit ? &R4300iOp::LD_32 : &R4300iOp::LD;
     Jump_Opcode[56] = Force32bit ? &R4300iOp::SC_32 : &R4300iOp::SC;
     Jump_Opcode[57] = Force32bit ? &R4300iOp::SWC1_32 : &R4300iOp::SWC1;
-    Jump_Opcode[58] = &R4300iOp::UnknownOpcode;
-    Jump_Opcode[59] = &R4300iOp::UnknownOpcode;
-    Jump_Opcode[60] = &R4300iOp::UnknownOpcode;
+    Jump_Opcode[58] = &R4300iOp::CPO2_INVALID_OP;
+    Jump_Opcode[59] = &R4300iOp::ReservedInstruction;
+    Jump_Opcode[60] = Force32bit ? &R4300iOp::SCD_32 : &R4300iOp::SCD;
     Jump_Opcode[61] = Force32bit ? &R4300iOp::SDC1_32 : &R4300iOp::SDC1;
-    Jump_Opcode[62] = &R4300iOp::UnknownOpcode;
+    Jump_Opcode[62] = &R4300iOp::CPO2_INVALID_OP;
     Jump_Opcode[63] = Force32bit ? &R4300iOp::SD_32 : &R4300iOp::SD;
 
     Jump_Special[0] = &R4300iOp::SPECIAL_SLL;
-    Jump_Special[1] = &R4300iOp::UnknownOpcode;
+    Jump_Special[1] = &R4300iOp::ReservedInstruction;
     Jump_Special[2] = &R4300iOp::SPECIAL_SRL;
     Jump_Special[3] = &R4300iOp::SPECIAL_SRA;
     Jump_Special[4] = &R4300iOp::SPECIAL_SLLV;
-    Jump_Special[5] = &R4300iOp::UnknownOpcode;
+    Jump_Special[5] = &R4300iOp::ReservedInstruction;
     Jump_Special[6] = &R4300iOp::SPECIAL_SRLV;
     Jump_Special[7] = &R4300iOp::SPECIAL_SRAV;
     Jump_Special[8] = &R4300iOp::SPECIAL_JR;
     Jump_Special[9] = &R4300iOp::SPECIAL_JALR;
-    Jump_Special[10] = &R4300iOp::UnknownOpcode;
-    Jump_Special[11] = &R4300iOp::UnknownOpcode;
+    Jump_Special[10] = &R4300iOp::ReservedInstruction;
+    Jump_Special[11] = &R4300iOp::ReservedInstruction;
     Jump_Special[12] = &R4300iOp::SPECIAL_SYSCALL;
     Jump_Special[13] = &R4300iOp::SPECIAL_BREAK;
-    Jump_Special[14] = &R4300iOp::UnknownOpcode;
+    Jump_Special[14] = &R4300iOp::ReservedInstruction;
     Jump_Special[15] = &R4300iOp::SPECIAL_SYNC;
     Jump_Special[16] = &R4300iOp::SPECIAL_MFHI;
     Jump_Special[17] = &R4300iOp::SPECIAL_MTHI;
     Jump_Special[18] = &R4300iOp::SPECIAL_MFLO;
     Jump_Special[19] = &R4300iOp::SPECIAL_MTLO;
     Jump_Special[20] = &R4300iOp::SPECIAL_DSLLV;
-    Jump_Special[21] = &R4300iOp::UnknownOpcode;
+    Jump_Special[21] = &R4300iOp::ReservedInstruction;
     Jump_Special[22] = &R4300iOp::SPECIAL_DSRLV;
     Jump_Special[23] = &R4300iOp::SPECIAL_DSRAV;
     Jump_Special[24] = &R4300iOp::SPECIAL_MULT;
@@ -380,8 +392,8 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_Special[37] = &R4300iOp::SPECIAL_OR;
     Jump_Special[38] = &R4300iOp::SPECIAL_XOR;
     Jump_Special[39] = &R4300iOp::SPECIAL_NOR;
-    Jump_Special[40] = &R4300iOp::UnknownOpcode;
-    Jump_Special[41] = &R4300iOp::UnknownOpcode;
+    Jump_Special[40] = &R4300iOp::ReservedInstruction;
+    Jump_Special[41] = &R4300iOp::ReservedInstruction;
     Jump_Special[42] = &R4300iOp::SPECIAL_SLT;
     Jump_Special[43] = &R4300iOp::SPECIAL_SLTU;
     Jump_Special[44] = &R4300iOp::SPECIAL_DADD;
@@ -393,15 +405,15 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_Special[50] = &R4300iOp::SPECIAL_TLT;
     Jump_Special[51] = &R4300iOp::SPECIAL_TLTU;
     Jump_Special[52] = &R4300iOp::SPECIAL_TEQ;
-    Jump_Special[53] = &R4300iOp::UnknownOpcode;
+    Jump_Special[53] = &R4300iOp::ReservedInstruction;
     Jump_Special[54] = &R4300iOp::SPECIAL_TNE;
-    Jump_Special[55] = &R4300iOp::UnknownOpcode;
+    Jump_Special[55] = &R4300iOp::ReservedInstruction;
     Jump_Special[56] = &R4300iOp::SPECIAL_DSLL;
-    Jump_Special[57] = &R4300iOp::UnknownOpcode;
+    Jump_Special[57] = &R4300iOp::ReservedInstruction;
     Jump_Special[58] = &R4300iOp::SPECIAL_DSRL;
     Jump_Special[59] = &R4300iOp::SPECIAL_DSRA;
     Jump_Special[60] = &R4300iOp::SPECIAL_DSLL32;
-    Jump_Special[61] = &R4300iOp::UnknownOpcode;
+    Jump_Special[61] = &R4300iOp::ReservedInstruction;
     Jump_Special[62] = &R4300iOp::SPECIAL_DSRL32;
     Jump_Special[63] = &R4300iOp::SPECIAL_DSRA32;
 
@@ -409,51 +421,51 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_Regimm[1] = &R4300iOp::REGIMM_BGEZ;
     Jump_Regimm[2] = &R4300iOp::REGIMM_BLTZL;
     Jump_Regimm[3] = &R4300iOp::REGIMM_BGEZL;
-    Jump_Regimm[4] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[5] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[6] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[7] = &R4300iOp::UnknownOpcode;
+    Jump_Regimm[4] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[5] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[6] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[7] = &R4300iOp::ReservedInstruction;
     Jump_Regimm[8] = &R4300iOp::REGIMM_TGEI;
     Jump_Regimm[9] = &R4300iOp::REGIMM_TGEIU;
     Jump_Regimm[10] = &R4300iOp::REGIMM_TLTI;
     Jump_Regimm[11] = &R4300iOp::REGIMM_TLTIU;
     Jump_Regimm[12] = &R4300iOp::REGIMM_TEQI;
-    Jump_Regimm[13] = &R4300iOp::UnknownOpcode;
+    Jump_Regimm[13] = &R4300iOp::ReservedInstruction;
     Jump_Regimm[14] = &R4300iOp::REGIMM_TNEI;
-    Jump_Regimm[15] = &R4300iOp::UnknownOpcode;
+    Jump_Regimm[15] = &R4300iOp::ReservedInstruction;
     Jump_Regimm[16] = &R4300iOp::REGIMM_BLTZAL;
     Jump_Regimm[17] = &R4300iOp::REGIMM_BGEZAL;
-    Jump_Regimm[18] = &R4300iOp::UnknownOpcode;
+    Jump_Regimm[18] = &R4300iOp::REGIMM_BLTZALL;
     Jump_Regimm[19] = &R4300iOp::REGIMM_BGEZALL;
-    Jump_Regimm[20] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[21] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[22] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[23] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[24] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[25] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[26] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[27] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[28] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[29] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[30] = &R4300iOp::UnknownOpcode;
-    Jump_Regimm[31] = &R4300iOp::UnknownOpcode;
+    Jump_Regimm[20] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[21] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[22] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[23] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[24] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[25] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[26] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[27] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[28] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[29] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[30] = &R4300iOp::ReservedInstruction;
+    Jump_Regimm[31] = &R4300iOp::ReservedInstruction;
 
     Jump_CoP0[0] = &R4300iOp::COP0_MF;
     Jump_CoP0[1] = &R4300iOp::COP0_DMF;
-    Jump_CoP0[2] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[3] = &R4300iOp::UnknownOpcode;
+    Jump_CoP0[2] = &R4300iOp::COP0_NOP;
+    Jump_CoP0[3] = &R4300iOp::ReservedInstruction;
     Jump_CoP0[4] = &R4300iOp::COP0_MT;
     Jump_CoP0[5] = &R4300iOp::COP0_DMT;
-    Jump_CoP0[6] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[7] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[8] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[9] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[10] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[11] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[12] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[13] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[14] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0[15] = &R4300iOp::UnknownOpcode;
+    Jump_CoP0[6] = &R4300iOp::COP0_NOP;
+    Jump_CoP0[7] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0[8] = &R4300iOp::COP0_NOP;
+    Jump_CoP0[9] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0[10] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0[11] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0[12] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0[13] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0[14] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0[15] = &R4300iOp::ReservedInstruction;
     Jump_CoP0[16] = &R4300iOp::COP0_CO;
     Jump_CoP0[17] = &R4300iOp::COP0_CO;
     Jump_CoP0[18] = &R4300iOp::COP0_CO;
@@ -471,70 +483,70 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_CoP0[30] = &R4300iOp::COP0_CO;
     Jump_CoP0[31] = &R4300iOp::COP0_CO;
 
-    Jump_CoP0_Function[0] = &R4300iOp::UnknownOpcode;
+    Jump_CoP0_Function[0] = &R4300iOp::COP0_CO_NOP;
     Jump_CoP0_Function[1] = &R4300iOp::COP0_CO_TLBR;
     Jump_CoP0_Function[2] = &R4300iOp::COP0_CO_TLBWI;
-    Jump_CoP0_Function[3] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[4] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[5] = &R4300iOp::UnknownOpcode;
+    Jump_CoP0_Function[3] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[4] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[5] = &R4300iOp::COP0_CO_NOP;
     Jump_CoP0_Function[6] = &R4300iOp::COP0_CO_TLBWR;
-    Jump_CoP0_Function[7] = &R4300iOp::UnknownOpcode;
+    Jump_CoP0_Function[7] = &R4300iOp::COP0_CO_NOP;
     Jump_CoP0_Function[8] = &R4300iOp::COP0_CO_TLBP;
-    Jump_CoP0_Function[9] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[10] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[11] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[12] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[13] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[14] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[15] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[16] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[17] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[18] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[19] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[20] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[21] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[22] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[23] = &R4300iOp::UnknownOpcode;
+    Jump_CoP0_Function[9] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[10] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[11] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[12] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[13] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[14] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[15] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[16] = &R4300iOp::ReservedInstruction;
+    Jump_CoP0_Function[17] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[18] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[19] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[20] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[21] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[22] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[23] = &R4300iOp::COP0_CO_NOP;
     Jump_CoP0_Function[24] = &R4300iOp::COP0_CO_ERET;
-    Jump_CoP0_Function[25] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[26] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[27] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[28] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[29] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[30] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[31] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[32] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[33] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[34] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[35] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[36] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[37] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[38] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[39] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[40] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[41] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[42] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[43] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[44] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[45] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[46] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[47] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[48] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[49] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[50] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[51] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[52] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[53] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[54] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[55] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[56] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[57] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[58] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[59] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[60] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[61] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[62] = &R4300iOp::UnknownOpcode;
-    Jump_CoP0_Function[63] = &R4300iOp::UnknownOpcode;
+    Jump_CoP0_Function[25] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[26] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[27] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[28] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[29] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[30] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[31] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[32] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[33] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[34] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[35] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[36] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[37] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[38] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[39] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[40] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[41] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[42] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[43] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[44] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[45] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[46] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[47] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[48] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[49] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[50] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[51] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[52] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[53] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[54] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[55] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[56] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[57] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[58] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[59] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[60] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[61] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[62] = &R4300iOp::COP0_CO_NOP;
+    Jump_CoP0_Function[63] = &R4300iOp::COP0_CO_NOP;
 
     Jump_CoP1[0] = &R4300iOp::COP1_MF;
     Jump_CoP1[1] = &R4300iOp::COP1_DMF;
@@ -545,62 +557,62 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_CoP1[6] = &R4300iOp::COP1_CT;
     Jump_CoP1[7] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1[8] = &R4300iOp::COP1_BC;
-    Jump_CoP1[9] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[10] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[11] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[12] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[13] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[14] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[15] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1[9] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[10] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[11] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[12] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[13] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[14] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[15] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1[16] = &R4300iOp::COP1_S;
     Jump_CoP1[17] = &R4300iOp::COP1_D;
-    Jump_CoP1[18] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[19] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1[18] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[19] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1[20] = &R4300iOp::COP1_W;
     Jump_CoP1[21] = &R4300iOp::COP1_L;
-    Jump_CoP1[22] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[23] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[24] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[25] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[26] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[27] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[28] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[29] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[30] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1[31] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1[22] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[23] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[24] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[25] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[26] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[27] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[28] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[29] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[30] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1[31] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
 
     Jump_CoP1_BC[0] = &R4300iOp::COP1_BCF;
     Jump_CoP1_BC[1] = &R4300iOp::COP1_BCT;
     Jump_CoP1_BC[2] = &R4300iOp::COP1_BCFL;
     Jump_CoP1_BC[3] = &R4300iOp::COP1_BCTL;
-    Jump_CoP1_BC[4] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[5] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[6] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[7] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[8] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[9] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[10] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[11] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[12] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[13] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[14] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[15] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[16] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[17] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[18] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[19] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[20] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[21] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[22] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[23] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[24] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[25] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[26] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[27] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[28] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[29] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[30] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_BC[31] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_BC[4] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[5] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[6] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[7] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[8] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[9] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[10] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[11] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[12] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[13] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[14] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[15] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[16] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[17] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[18] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[19] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[20] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[21] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[22] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[23] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[24] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[25] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[26] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[27] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[28] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[29] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[30] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_BC[31] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
 
     Jump_CoP1_S[0] = &R4300iOp::COP1_S_ADD;
     Jump_CoP1_S[1] = &R4300iOp::COP1_S_SUB;
@@ -618,38 +630,38 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_CoP1_S[13] = &R4300iOp::COP1_S_TRUNC_W;
     Jump_CoP1_S[14] = &R4300iOp::COP1_S_CEIL_W;
     Jump_CoP1_S[15] = &R4300iOp::COP1_S_FLOOR_W;
-    Jump_CoP1_S[16] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[17] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[18] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[19] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[20] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[21] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[22] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[23] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[24] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[25] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[26] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[27] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[28] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[29] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[30] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[31] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_S[16] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[17] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[18] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[19] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[20] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[21] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[22] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[23] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[24] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[25] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[26] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[27] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[28] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[29] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[30] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[31] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_S[32] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_S[33] = &R4300iOp::COP1_S_CVT_D;
-    Jump_CoP1_S[34] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[35] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_S[34] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[35] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_S[36] = &R4300iOp::COP1_S_CVT_W;
     Jump_CoP1_S[37] = &R4300iOp::COP1_S_CVT_L;
-    Jump_CoP1_S[38] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[39] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[40] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[41] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[42] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[43] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[44] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[45] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[46] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_S[47] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_S[38] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[39] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[40] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[41] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[42] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[43] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[44] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[45] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[46] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_S[47] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_S[48] = &R4300iOp::COP1_S_CMP;
     Jump_CoP1_S[49] = &R4300iOp::COP1_S_CMP;
     Jump_CoP1_S[50] = &R4300iOp::COP1_S_CMP;
@@ -683,38 +695,38 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_CoP1_D[13] = &R4300iOp::COP1_D_TRUNC_W;
     Jump_CoP1_D[14] = &R4300iOp::COP1_D_CEIL_W;
     Jump_CoP1_D[15] = &R4300iOp::COP1_D_FLOOR_W;
-    Jump_CoP1_D[16] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[17] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[18] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[19] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[20] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[21] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[22] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[23] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[24] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[25] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[26] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[27] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[28] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[29] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[30] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[31] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_D[16] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[17] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[18] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[19] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[20] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[21] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[22] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[23] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[24] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[25] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[26] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[27] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[28] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[29] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[30] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[31] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_D[32] = &R4300iOp::COP1_D_CVT_S;
     Jump_CoP1_D[33] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
-    Jump_CoP1_D[34] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[35] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_D[34] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[35] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_D[36] = &R4300iOp::COP1_D_CVT_W;
     Jump_CoP1_D[37] = &R4300iOp::COP1_D_CVT_L;
-    Jump_CoP1_D[38] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[39] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[40] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[41] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[42] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[43] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[44] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[45] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[46] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_D[47] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_D[38] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[39] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[40] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[41] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[42] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[43] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[44] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[45] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[46] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_D[47] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_D[48] = &R4300iOp::COP1_D_CMP;
     Jump_CoP1_D[49] = &R4300iOp::COP1_D_CMP;
     Jump_CoP1_D[50] = &R4300iOp::COP1_D_CMP;
@@ -732,14 +744,14 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_CoP1_D[62] = &R4300iOp::COP1_D_CMP;
     Jump_CoP1_D[63] = &R4300iOp::COP1_D_CMP;
 
-    Jump_CoP1_W[0] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[1] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[2] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[3] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[4] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[5] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[6] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[7] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_W[0] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[1] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[2] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[3] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[4] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[5] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[6] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[7] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[8] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[9] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[10] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
@@ -748,63 +760,63 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_CoP1_W[13] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[14] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[15] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
-    Jump_CoP1_W[16] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[17] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[18] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[19] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[20] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[21] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[22] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[23] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[24] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[25] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[26] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[27] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[28] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[29] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[30] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[31] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_W[16] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[17] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[18] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[19] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[20] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[21] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[22] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[23] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[24] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[25] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[26] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[27] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[28] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[29] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[30] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[31] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[32] = &R4300iOp::COP1_W_CVT_S;
     Jump_CoP1_W[33] = &R4300iOp::COP1_W_CVT_D;
-    Jump_CoP1_W[34] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[35] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_W[34] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[35] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[36] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_W[37] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
-    Jump_CoP1_W[38] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[39] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[40] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[41] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[42] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[43] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[44] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[45] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[46] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[47] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[48] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[49] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[50] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[51] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[52] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[53] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[54] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[55] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[56] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[57] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[58] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[59] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[60] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[61] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[62] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_W[63] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_W[38] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[39] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[40] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[41] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[42] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[43] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[44] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[45] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[46] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[47] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[48] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[49] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[50] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[51] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[52] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[53] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[54] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[55] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[56] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[57] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[58] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[59] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[60] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[61] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[62] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_W[63] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
 
-    Jump_CoP1_L[0] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[1] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[2] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[3] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[4] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[5] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[6] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[7] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_L[0] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[1] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[2] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[3] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[4] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[5] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[6] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[7] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[8] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[9] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[10] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
@@ -813,54 +825,54 @@ void R4300iOp::BuildInterpreter(bool Force32bit)
     Jump_CoP1_L[13] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[14] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[15] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
-    Jump_CoP1_L[16] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[17] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[18] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[19] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[20] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[21] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[22] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[23] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[24] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[25] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[26] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[27] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[28] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[29] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[30] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[31] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_L[16] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[17] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[18] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[19] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[20] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[21] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[22] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[23] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[24] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[25] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[26] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[27] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[28] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[29] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[30] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[31] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[32] = &R4300iOp::COP1_L_CVT_S;
     Jump_CoP1_L[33] = &R4300iOp::COP1_L_CVT_D;
-    Jump_CoP1_L[34] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[35] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_L[34] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[35] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[36] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
     Jump_CoP1_L[37] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
-    Jump_CoP1_L[38] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[39] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[40] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[41] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[42] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[43] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[44] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[45] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[46] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[47] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[48] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[49] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[50] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[51] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[52] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[53] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[54] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[55] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[56] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[57] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[58] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[59] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[60] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[61] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[62] = &R4300iOp::UnknownOpcode;
-    Jump_CoP1_L[63] = &R4300iOp::UnknownOpcode;
+    Jump_CoP1_L[38] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[39] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[40] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[41] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[42] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[43] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[44] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[45] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[46] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[47] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[48] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[49] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[50] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[51] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[52] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[53] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[54] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[55] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[56] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[57] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[58] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[59] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[60] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[61] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[62] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
+    Jump_CoP1_L[63] = &R4300iOp::CPO1_UNIMPLEMENTED_OP;
 
     Jump_CoP2[0] = &R4300iOp::COP2_MF;
     Jump_CoP2[1] = &R4300iOp::COP2_DMF;
@@ -912,7 +924,7 @@ void R4300iOp::BEQ()
 {
     if (m_GPR[m_Opcode.rs].DW == m_GPR[m_Opcode.rt].DW)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -924,7 +936,7 @@ void R4300iOp::BNE()
 {
     if (m_GPR[m_Opcode.rs].DW != m_GPR[m_Opcode.rt].DW)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -936,7 +948,7 @@ void R4300iOp::BLEZ()
 {
     if (m_GPR[m_Opcode.rs].DW <= 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -948,7 +960,7 @@ void R4300iOp::BGTZ()
 {
     if (m_GPR[m_Opcode.rs].DW > 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -961,11 +973,11 @@ void R4300iOp::ADDI()
 #ifdef Interpreter_StackTest
     if (m_Opcode.rs == 29 && m_Opcode.rt == 29)
     {
-        StackValue += (int16_t)m_Opcode.immediate;
+        StackValue += m_Opcode.signedImmediate;
     }
 #endif
     int32_t rs = m_GPR[m_Opcode.rs].W[0];
-    int32_t imm = (int16_t)m_Opcode.immediate;
+    int32_t imm = m_Opcode.signedImmediate;
     int32_t sum = rs + imm;
     if ((~(rs ^ imm) & (rs ^ sum)) & 0x80000000)
     {
@@ -986,10 +998,10 @@ void R4300iOp::ADDIU()
 #ifdef Interpreter_StackTest
     if (m_Opcode.rs == 29 && m_Opcode.rt == 29)
     {
-        StackValue += (int16_t)m_Opcode.immediate;
+        StackValue += m_Opcode.signedImmediate;
     }
 #endif
-    m_GPR[m_Opcode.rt].DW = (m_GPR[m_Opcode.rs].W[0] + ((int16_t)m_Opcode.immediate));
+    m_GPR[m_Opcode.rt].DW = (m_GPR[m_Opcode.rs].W[0] + m_Opcode.signedImmediate);
 #ifdef Interpreter_StackTest
     if (m_Opcode.rt == 29 && m_Opcode.rs != 29)
     {
@@ -1000,7 +1012,7 @@ void R4300iOp::ADDIU()
 
 void R4300iOp::SLTI()
 {
-    if (m_GPR[m_Opcode.rs].DW < (int64_t)((int16_t)m_Opcode.immediate))
+    if (m_GPR[m_Opcode.rs].DW < (int64_t)m_Opcode.signedImmediate)
     {
         m_GPR[m_Opcode.rt].DW = 1;
     }
@@ -1012,7 +1024,7 @@ void R4300iOp::SLTI()
 
 void R4300iOp::SLTIU()
 {
-    int32_t imm32 = (int16_t)m_Opcode.immediate;
+    int32_t imm32 = m_Opcode.signedImmediate;
     int64_t imm64;
 
     imm64 = imm32;
@@ -1036,7 +1048,7 @@ void R4300iOp::XORI()
 
 void R4300iOp::LUI()
 {
-    m_GPR[m_Opcode.rt].DW = (int32_t)((int16_t)m_Opcode.offset << 16);
+    m_GPR[m_Opcode.rt].DW = (int32_t)(m_Opcode.signedOffset << 16);
 #ifdef Interpreter_StackTest
     if (m_Opcode.rt == 29)
     {
@@ -1049,12 +1061,11 @@ void R4300iOp::BEQL()
 {
     if (m_GPR[m_Opcode.rs].DW == m_GPR[m_Opcode.rt].DW)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
@@ -1062,12 +1073,11 @@ void R4300iOp::BNEL()
 {
     if (m_GPR[m_Opcode.rs].DW != m_GPR[m_Opcode.rt].DW)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
@@ -1075,12 +1085,11 @@ void R4300iOp::BLEZL()
 {
     if (m_GPR[m_Opcode.rs].DW <= 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
@@ -1088,19 +1097,22 @@ void R4300iOp::BGTZL()
 {
     if (m_GPR[m_Opcode.rs].DW > 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
 void R4300iOp::DADDI()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     int64_t rs = m_GPR[m_Opcode.rs].DW;
-    int64_t imm = (int64_t)((int16_t)m_Opcode.immediate);
+    int64_t imm = (int64_t)m_Opcode.signedImmediate;
     int64_t sum = rs + imm;
     if ((~(rs ^ imm) & (rs ^ sum)) & 0x8000000000000000)
     {
@@ -1112,7 +1124,11 @@ void R4300iOp::DADDI()
 
 void R4300iOp::DADDIU()
 {
-    m_GPR[m_Opcode.rt].DW = m_GPR[m_Opcode.rs].DW + (int64_t)((int16_t)m_Opcode.immediate);
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    m_GPR[m_Opcode.rt].DW = m_GPR[m_Opcode.rs].DW + (int64_t)m_Opcode.signedImmediate;
 }
 
 uint64_t LDL_MASK[8] = {0, 0xFF, 0xFFFF, 0xFFFFFF, 0xFFFFFFFF, 0xFFFFFFFFFF, 0xFFFFFFFFFFFF, 0xFFFFFFFFFFFFFF};
@@ -1120,11 +1136,15 @@ int32_t LDL_SHIFT[8] = {0, 8, 16, 24, 32, 40, 48, 56};
 
 void R4300iOp::LDL()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint64_t MemoryValue;
     if (m_MMU.LD_Memory((Address & ~7), MemoryValue))
     {
-        uint32_t Offset = Address & 7;
+        uint32_t Offset = PartialDoubleWordOffset(Address);
         m_GPR[m_Opcode.rt].DW = m_GPR[m_Opcode.rt].DW & LDL_MASK[Offset];
         m_GPR[m_Opcode.rt].DW += MemoryValue << LDL_SHIFT[Offset];
     }
@@ -1138,11 +1158,15 @@ int32_t LDR_SHIFT[8] = {56, 48, 40, 32, 24, 16, 8, 0};
 
 void R4300iOp::LDR()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint64_t MemoryValue;
     if (m_MMU.LD_Memory((Address & ~7), MemoryValue))
     {
-        uint32_t Offset = Address & 7;
+        uint32_t Offset = PartialDoubleWordOffset(Address);
         m_GPR[m_Opcode.rt].DW = m_GPR[m_Opcode.rt].DW & LDR_MASK[Offset];
         m_GPR[m_Opcode.rt].DW += MemoryValue >> LDR_SHIFT[Offset];
     }
@@ -1150,7 +1174,7 @@ void R4300iOp::LDR()
 
 void R4300iOp::LB()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint8_t MemoryValue;
     if (m_MMU.LB_Memory(Address, MemoryValue))
     {
@@ -1160,7 +1184,7 @@ void R4300iOp::LB()
 
 void R4300iOp::LB_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint8_t MemoryValue;
     if (m_MMU.LB_Memory(Address, MemoryValue))
     {
@@ -1170,7 +1194,7 @@ void R4300iOp::LB_32()
 
 void R4300iOp::LH()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint16_t MemoryValue;
     if (m_MMU.LH_Memory(Address, MemoryValue))
     {
@@ -1180,7 +1204,7 @@ void R4300iOp::LH()
 
 void R4300iOp::LH_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint16_t MemoryValue;
     if (m_MMU.LH_Memory(Address, MemoryValue))
     {
@@ -1190,12 +1214,12 @@ void R4300iOp::LH_32()
 
 void R4300iOp::LWL()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory((Address & ~3), MemoryValue))
     {
-        uint32_t Offset = Address & 3;
+        uint32_t Offset = PartialWordOffset(Address);
         m_GPR[m_Opcode.rt].DW = (int32_t)(m_GPR[m_Opcode.rt].W[0] & LWL_MASK[Offset]);
         m_GPR[m_Opcode.rt].DW += (int32_t)(MemoryValue << LWL_SHIFT[Offset]);
     }
@@ -1203,12 +1227,12 @@ void R4300iOp::LWL()
 
 void R4300iOp::LWL_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory((Address & ~3), MemoryValue))
     {
-        uint32_t Offset = Address & 3;
+        uint32_t Offset = PartialWordOffset(Address);
         m_GPR[m_Opcode.rt].DW = (int32_t)(m_GPR[m_Opcode.rt].W[0] & LWL_MASK[Offset]);
         m_GPR[m_Opcode.rt].DW += (int32_t)(MemoryValue << LWL_SHIFT[Offset]);
     }
@@ -1216,7 +1240,7 @@ void R4300iOp::LWL_32()
 
 void R4300iOp::LW()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory(Address, MemoryValue))
@@ -1227,7 +1251,7 @@ void R4300iOp::LW()
 
 void R4300iOp::LW_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory(Address, MemoryValue))
@@ -1238,7 +1262,7 @@ void R4300iOp::LW_32()
 
 void R4300iOp::LBU()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint8_t MemoryValue;
     if (m_MMU.LB_Memory(Address, MemoryValue))
     {
@@ -1248,7 +1272,7 @@ void R4300iOp::LBU()
 
 void R4300iOp::LBU_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint8_t MemoryValue;
     if (m_MMU.LB_Memory(Address, MemoryValue))
     {
@@ -1258,7 +1282,7 @@ void R4300iOp::LBU_32()
 
 void R4300iOp::LHU()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint16_t MemoryValue;
     if (m_MMU.LH_Memory(Address, MemoryValue))
     {
@@ -1268,7 +1292,7 @@ void R4300iOp::LHU()
 
 void R4300iOp::LHU_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint16_t MemoryValue;
     if (m_MMU.LH_Memory(Address, MemoryValue))
     {
@@ -1278,33 +1302,43 @@ void R4300iOp::LHU_32()
 
 void R4300iOp::LWR()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory((Address & ~3), MemoryValue))
     {
-        uint32_t Offset = Address & 3;
-        m_GPR[m_Opcode.rt].DW = (int32_t)(m_GPR[m_Opcode.rt].W[0] & LWR_MASK[Offset]);
-        m_GPR[m_Opcode.rt].DW += (int32_t)(MemoryValue >> LWR_SHIFT[Offset]);
+        uint32_t Offset = PartialWordOffset(Address);
+        m_GPR[m_Opcode.rt].UW[0] = (m_GPR[m_Opcode.rt].UW[0] & LWR_MASK[Offset]) | (MemoryValue >> LWR_SHIFT[Offset]);
+        if (Offset == 3)
+        {
+            m_GPR[m_Opcode.rt].DW = m_GPR[m_Opcode.rt].W[0];
+        }
     }
 }
 
 void R4300iOp::LWR_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory((Address & ~3), MemoryValue))
     {
-        uint32_t Offset = Address & 3;
-        m_GPR[m_Opcode.rt].DW = (int32_t)(m_GPR[m_Opcode.rt].W[0] & LWR_MASK[Offset]);
-        m_GPR[m_Opcode.rt].DW += (int32_t)(MemoryValue >> LWR_SHIFT[Offset]);
+        uint32_t Offset = PartialWordOffset(Address);
+        m_GPR[m_Opcode.rt].UW[0] = (m_GPR[m_Opcode.rt].UW[0] & LWR_MASK[Offset]) | (MemoryValue >> LWR_SHIFT[Offset]);
+        if (Offset == 3)
+        {
+            m_GPR[m_Opcode.rt].DW = m_GPR[m_Opcode.rt].W[0];
+        }
     }
 }
 
 void R4300iOp::LWU()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory(Address, MemoryValue))
@@ -1315,7 +1349,11 @@ void R4300iOp::LWU()
 
 void R4300iOp::LWU_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory(Address, MemoryValue))
@@ -1326,36 +1364,36 @@ void R4300iOp::LWU_32()
 
 void R4300iOp::SB()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.SB_Memory(Address, m_GPR[m_Opcode.rt].UW[0]);
 }
 
 void R4300iOp::SB_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.SB_Memory(Address, m_GPR[m_Opcode.rt].UW[0]);
 }
 
 void R4300iOp::SH()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.SH_Memory(Address, m_GPR[m_Opcode.rt].UW[0]);
 }
 
 void R4300iOp::SH_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.SH_Memory(Address, m_GPR[m_Opcode.rt].UW[0]);
 }
 
 void R4300iOp::SWL()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
-    if (m_MMU.MemoryValue32(Address & ~3, MemoryValue))
+    if (m_MMU.MemoryValue32(m_TLB.ReverseEndian() ? (Address & ~3) ^ 4 : Address & ~3, MemoryValue, true))
     {
-        uint32_t Offset = Address & 3;
+        uint32_t Offset = PartialWordOffset(Address);
         MemoryValue &= SWL_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UW[0] >> SWL_SHIFT[Offset];
         m_MMU.SW_Memory(Address & ~3, MemoryValue);
@@ -1368,12 +1406,12 @@ void R4300iOp::SWL()
 
 void R4300iOp::SWL_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
-    if (m_MMU.MemoryValue32(Address & ~3, MemoryValue))
+    if (m_MMU.MemoryValue32(m_TLB.ReverseEndian() ? (Address & ~3) ^ 4 : Address & ~3, MemoryValue, true))
     {
-        uint32_t Offset = Address & 3;
+        uint32_t Offset = PartialWordOffset(Address);
         MemoryValue &= SWL_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UW[0] >> SWL_SHIFT[Offset];
         m_MMU.SW_Memory(Address & ~3, MemoryValue);
@@ -1386,13 +1424,13 @@ void R4300iOp::SWL_32()
 
 void R4300iOp::SW()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.SW_Memory(Address, m_GPR[m_Opcode.rt].UW[0]);
 }
 
 void R4300iOp::SW_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.SW_Memory(Address, m_GPR[m_Opcode.rt].UW[0]);
 }
 
@@ -1408,11 +1446,15 @@ int32_t SDL_SHIFT[8] = {0, 8, 16, 24, 32, 40, 48, 56};
 
 void R4300iOp::SDL()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
-    uint64_t MemoryValue;
-    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue))
+    if (Test64BitInstructionException())
     {
-        uint32_t Offset = Address & 7;
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
+    uint64_t MemoryValue;
+    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue, true))
+    {
+        uint32_t Offset = PartialDoubleWordOffset(Address);
         MemoryValue &= SDL_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UDW >> SDL_SHIFT[Offset];
         m_MMU.SD_Memory((Address & ~7), MemoryValue);
@@ -1425,11 +1467,15 @@ void R4300iOp::SDL()
 
 void R4300iOp::SDL_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
-    uint64_t MemoryValue;
-    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue))
+    if (Test64BitInstructionException())
     {
-        uint32_t Offset = Address & 7;
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
+    uint64_t MemoryValue;
+    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue, true))
+    {
+        uint32_t Offset = PartialDoubleWordOffset(Address);
         MemoryValue &= SDL_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UDW >> SDL_SHIFT[Offset];
         m_MMU.SD_Memory((Address & ~7), MemoryValue);
@@ -1453,11 +1499,15 @@ int32_t SDR_SHIFT[8] = {56, 48, 40, 32, 24, 16, 8, 0};
 
 void R4300iOp::SDR()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
-    uint64_t MemoryValue;
-    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue))
+    if (Test64BitInstructionException())
     {
-        uint32_t Offset = Address & 7;
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
+    uint64_t MemoryValue;
+    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue, true))
+    {
+        uint32_t Offset = PartialDoubleWordOffset(Address);
         MemoryValue &= SDR_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UDW << SDR_SHIFT[Offset];
         m_MMU.SD_Memory((Address & ~7), MemoryValue);
@@ -1470,11 +1520,15 @@ void R4300iOp::SDR()
 
 void R4300iOp::SDR_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
-    uint64_t MemoryValue;
-    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue))
+    if (Test64BitInstructionException())
     {
-        uint32_t Offset = Address & 7;
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
+    uint64_t MemoryValue;
+    if (m_MMU.MemoryValue64((Address & ~7), MemoryValue, true))
+    {
+        uint32_t Offset = PartialDoubleWordOffset(Address);
         MemoryValue &= SDR_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UDW << SDR_SHIFT[Offset];
         m_MMU.SD_Memory((Address & ~7), MemoryValue);
@@ -1487,12 +1541,12 @@ void R4300iOp::SDR_32()
 
 void R4300iOp::SWR()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
-    if (m_MMU.MemoryValue32((Address & ~3), MemoryValue))
+    if (m_MMU.MemoryValue32(m_TLB.ReverseEndian() ? (Address & ~3) ^ 4 : Address & ~3, MemoryValue, true))
     {
-        uint32_t Offset = Address & 3;
+        uint32_t Offset = PartialWordOffset(Address);
         MemoryValue &= SWR_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UW[0] << SWR_SHIFT[Offset];
         m_MMU.SW_Memory((Address & ~0x03), MemoryValue);
@@ -1505,12 +1559,12 @@ void R4300iOp::SWR()
 
 void R4300iOp::SWR_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
-    if (m_MMU.MemoryValue32((Address & ~3), MemoryValue))
+    if (m_MMU.MemoryValue32(m_TLB.ReverseEndian() ? (Address & ~3) ^ 4 : Address & ~3, MemoryValue, true))
     {
-        uint32_t Offset = Address & 3;
+        uint32_t Offset = PartialWordOffset(Address);
         MemoryValue &= SWR_MASK[Offset];
         MemoryValue += m_GPR[m_Opcode.rt].UW[0] << SWR_SHIFT[Offset];
         m_MMU.SW_Memory((Address & ~0x03), MemoryValue);
@@ -1523,16 +1577,30 @@ void R4300iOp::SWR_32()
 
 void R4300iOp::CACHE()
 {
-    if (!g_LogSettings.logCache)
+    if (!m_Reg.Cop0Usable())
     {
+        m_Reg.TriggerException(EXC_CPU, 0);
         return;
     }
-    LogMessage("%016llX: Cache operation %d, 0x%08X", (m_PROGRAM_COUNTER), m_Opcode.rt, m_GPR[m_Opcode.base].UW[0] + (int16_t)m_Opcode.offset);
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
+    if ((Address & 3) != 0)
+    {
+        m_Reg.TriggerAddressException(Address, EXC_RADE);
+        return;
+    }
+    if (g_LogSettings.logCache)
+    {
+        LogMessage("%016llX: Cache operation %d, 0x%08X", (m_PROGRAM_COUNTER), m_Opcode.rt, (uint32_t)Address);
+    }
+    if (m_MMU.CacheEnabled())
+    {
+        m_MMU.CacheOp(m_Opcode.rt, Address);
+    }
 }
 
 void R4300iOp::LL()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory(Address, MemoryValue))
@@ -1548,7 +1616,7 @@ void R4300iOp::LL()
 
 void R4300iOp::LL_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     uint32_t MemoryValue;
 
     if (m_MMU.LW_Memory(Address, MemoryValue))
@@ -1568,7 +1636,7 @@ void R4300iOp::LWC1()
     {
         return;
     }
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.LW_Memory(Address, *(uint32_t *)m_FPR_S[m_Opcode.ft]);
 }
 
@@ -1578,31 +1646,35 @@ void R4300iOp::LWC1_32()
     {
         return;
     }
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.LW_Memory(Address, *(uint32_t *)m_FPR_S[m_Opcode.ft]);
 }
 
 void R4300iOp::SC()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     if (m_LLBit != 1 || m_MMU.SW_Memory(Address, m_GPR[m_Opcode.rt].UW[0]))
     {
-        m_GPR[m_Opcode.rt].UW[0] = m_LLBit;
+        m_GPR[m_Opcode.rt].UDW = m_LLBit;
     }
 }
 
 void R4300iOp::SC_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     if (m_LLBit != 1 || m_MMU.SW_Memory(Address, m_GPR[m_Opcode.rt].UW[0]))
     {
-        m_GPR[m_Opcode.rt].UW[0] = m_LLBit;
+        m_GPR[m_Opcode.rt].UDW = m_LLBit;
     }
 }
 
 void R4300iOp::LD()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     if (m_MMU.LD_Memory(Address, m_GPR[m_Opcode.rt].UDW))
     {
 #ifdef Interpreter_StackTest
@@ -1616,7 +1688,11 @@ void R4300iOp::LD()
 
 void R4300iOp::LD_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     if (m_MMU.LD_Memory(Address, m_GPR[m_Opcode.rt].UDW))
     {
 #ifdef Interpreter_StackTest
@@ -1630,7 +1706,11 @@ void R4300iOp::LD_32()
 
 void R4300iOp::LLD()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     if (m_MMU.LD_Memory(Address, m_GPR[m_Opcode.rt].UDW))
     {
         m_LLBit = 1;
@@ -1643,7 +1723,11 @@ void R4300iOp::LLD()
 
 void R4300iOp::LLD_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     if (m_MMU.LD_Memory(Address, m_GPR[m_Opcode.rt].UDW))
     {
         m_LLBit = 1;
@@ -1654,13 +1738,39 @@ void R4300iOp::LLD_32()
     }
 }
 
+void R4300iOp::SCD()
+{
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
+    if (m_LLBit != 1 || m_MMU.SD_Memory(Address, m_GPR[m_Opcode.rt].UDW))
+    {
+        m_GPR[m_Opcode.rt].UDW = m_LLBit;
+    }
+}
+
+void R4300iOp::SCD_32()
+{
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
+    if (m_LLBit != 1 || m_MMU.SD_Memory(Address, m_GPR[m_Opcode.rt].UDW))
+    {
+        m_GPR[m_Opcode.rt].UDW = m_LLBit;
+    }
+}
+
 void R4300iOp::LDC1()
 {
     if (TestCop1UsableException())
     {
         return;
     }
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.LD_Memory(Address, *(uint64_t *)m_FPR_D[m_Opcode.ft]);
 }
 
@@ -1670,7 +1780,7 @@ void R4300iOp::LDC1_32()
     {
         return;
     }
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.LD_Memory(Address, *(uint64_t *)m_FPR_D[m_Opcode.ft]);
 }
 
@@ -1681,7 +1791,7 @@ void R4300iOp::SWC1()
         return;
     }
 
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.SW_Memory(Address, *(uint32_t *)m_FPR_S[m_Opcode.ft]);
 }
 
@@ -1692,7 +1802,7 @@ void R4300iOp::SWC1_32()
         return;
     }
 
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.SW_Memory(Address, *(uint32_t *)m_FPR_S[m_Opcode.ft]);
 }
 
@@ -1702,7 +1812,7 @@ void R4300iOp::SDC1()
     {
         return;
     }
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.SD_Memory(Address, *((uint64_t *)m_FPR_D[m_Opcode.ft]));
 }
 
@@ -1712,19 +1822,27 @@ void R4300iOp::SDC1_32()
     {
         return;
     }
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.SD_Memory(Address, *((uint64_t *)m_FPR_D[m_Opcode.ft]));
 }
 
 void R4300iOp::SD()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].DW + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].DW + m_Opcode.signedOffset;
     m_MMU.SD_Memory(Address, m_GPR[m_Opcode.rt].UDW);
 }
 
 void R4300iOp::SD_32()
 {
-    uint64_t Address = m_GPR[m_Opcode.base].W[0] + (int16_t)m_Opcode.offset;
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
+    uint64_t Address = m_GPR[m_Opcode.base].W[0] + m_Opcode.signedOffset;
     m_MMU.SD_Memory(Address, m_GPR[m_Opcode.rt].UDW);
 }
 
@@ -1817,24 +1935,38 @@ void R4300iOp::SPECIAL_MTLO()
 
 void R4300iOp::SPECIAL_DSLLV()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = m_GPR[m_Opcode.rt].DW << (m_GPR[m_Opcode.rs].UW[0] & 0x3F);
 }
 
 void R4300iOp::SPECIAL_DSRLV()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].UDW = m_GPR[m_Opcode.rt].UDW >> (m_GPR[m_Opcode.rs].UW[0] & 0x3F);
 }
 
 void R4300iOp::SPECIAL_DSRAV()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = m_GPR[m_Opcode.rt].DW >> (m_GPR[m_Opcode.rs].UW[0] & 0x3F);
 }
 
 void R4300iOp::SPECIAL_MULT()
 {
-    m_RegHI.DW = (int64_t)(m_GPR[m_Opcode.rs].W[0]) * (int64_t)(m_GPR[m_Opcode.rt].W[0]);
-    m_RegLO.DW = m_RegHI.W[0];
-    m_RegHI.DW = m_RegHI.W[1];
+    // Hardware uses rs as a 64-bit value and rt as a 35-bit value (both signed), multiplying into 64 bits
+    int64_t Rt = (int64_t)(m_GPR[m_Opcode.rt].UDW << 29) >> 29;
+    int64_t Result = (int64_t)(m_GPR[m_Opcode.rs].UDW * (uint64_t)Rt);
+    m_RegLO.DW = (int32_t)Result;
+    m_RegHI.DW = (int32_t)(Result >> 32);
 }
 
 void R4300iOp::SPECIAL_MULTU()
@@ -1882,6 +2014,10 @@ void R4300iOp::SPECIAL_DIVU()
 
 void R4300iOp::SPECIAL_DMULT()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     MIPS_DWORD Tmp[3];
 
     m_RegLO.UDW = (uint64_t)m_GPR[m_Opcode.rs].UW[0] * (uint64_t)m_GPR[m_Opcode.rt].UW[0];
@@ -1896,6 +2032,10 @@ void R4300iOp::SPECIAL_DMULT()
 
 void R4300iOp::SPECIAL_DMULTU()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     MIPS_DWORD Tmp[3];
 
     m_RegLO.UDW = (uint64_t)m_GPR[m_Opcode.rs].UW[0] * (uint64_t)m_GPR[m_Opcode.rt].UW[0];
@@ -1910,6 +2050,10 @@ void R4300iOp::SPECIAL_DMULTU()
 
 void R4300iOp::SPECIAL_DDIV()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
 
     if (m_GPR[m_Opcode.rt].UDW != 0)
     {
@@ -1933,6 +2077,10 @@ void R4300iOp::SPECIAL_DDIV()
 
 void R4300iOp::SPECIAL_DDIVU()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     if (m_GPR[m_Opcode.rt].UDW != 0)
     {
         m_RegLO.UDW = m_GPR[m_Opcode.rs].UDW / m_GPR[m_Opcode.rt].UDW;
@@ -2034,6 +2182,10 @@ void R4300iOp::SPECIAL_SLTU()
 
 void R4300iOp::SPECIAL_DADD()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     int64_t rs = m_GPR[m_Opcode.rs].DW;
     int64_t rt = m_GPR[m_Opcode.rt].DW;
     int64_t sum = rs + rt;
@@ -2047,11 +2199,19 @@ void R4300iOp::SPECIAL_DADD()
 
 void R4300iOp::SPECIAL_DADDU()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = m_GPR[m_Opcode.rs].DW + m_GPR[m_Opcode.rt].DW;
 }
 
 void R4300iOp::SPECIAL_DSUB()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     int64_t rs = m_GPR[m_Opcode.rs].DW;
     int64_t rt = m_GPR[m_Opcode.rt].DW;
     int64_t sub = rs - rt;
@@ -2066,6 +2226,10 @@ void R4300iOp::SPECIAL_DSUB()
 
 void R4300iOp::SPECIAL_DSUBU()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = m_GPR[m_Opcode.rs].DW - m_GPR[m_Opcode.rt].DW;
 }
 
@@ -2119,31 +2283,55 @@ void R4300iOp::SPECIAL_TNE()
 
 void R4300iOp::SPECIAL_DSLL()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = (m_GPR[m_Opcode.rt].DW << m_Opcode.sa);
 }
 
 void R4300iOp::SPECIAL_DSRL()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].UDW = (m_GPR[m_Opcode.rt].UDW >> m_Opcode.sa);
 }
 
 void R4300iOp::SPECIAL_DSRA()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = (m_GPR[m_Opcode.rt].DW >> m_Opcode.sa);
 }
 
 void R4300iOp::SPECIAL_DSLL32()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = (m_GPR[m_Opcode.rt].DW << (m_Opcode.sa + 32));
 }
 
 void R4300iOp::SPECIAL_DSRL32()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].UDW = (m_GPR[m_Opcode.rt].UDW >> (m_Opcode.sa + 32));
 }
 
 void R4300iOp::SPECIAL_DSRA32()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rd].DW = (m_GPR[m_Opcode.rt].DW >> (m_Opcode.sa + 32));
 }
 
@@ -2153,7 +2341,7 @@ void R4300iOp::REGIMM_BLTZ()
 {
     if (m_GPR[m_Opcode.rs].DW < 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -2165,7 +2353,7 @@ void R4300iOp::REGIMM_BGEZ()
 {
     if (m_GPR[m_Opcode.rs].DW >= 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -2177,12 +2365,11 @@ void R4300iOp::REGIMM_BLTZL()
 {
     if (m_GPR[m_Opcode.rs].DW < 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
@@ -2190,12 +2377,11 @@ void R4300iOp::REGIMM_BGEZL()
 {
     if (m_GPR[m_Opcode.rs].DW >= 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
@@ -2203,7 +2389,7 @@ void R4300iOp::REGIMM_BLTZAL()
 {
     if (m_GPR[m_Opcode.rs].DW < 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -2216,7 +2402,7 @@ void R4300iOp::REGIMM_BGEZAL()
 {
     if (m_GPR[m_Opcode.rs].DW >= 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
@@ -2225,23 +2411,35 @@ void R4300iOp::REGIMM_BGEZAL()
     m_GPR[31].DW = (int32_t)(m_System.m_PipelineStage == PIPELINE_STAGE_JUMP_DELAY_SLOT ? m_System.m_JumpToLocation + 4 : m_PROGRAM_COUNTER + 8);
 }
 
+void R4300iOp::REGIMM_BLTZALL()
+{
+    if (m_GPR[m_Opcode.rs].DW < 0)
+    {
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
+    }
+    else
+    {
+        m_System.AnnulDelaySlot();
+    }
+    m_GPR[31].DW = (int32_t)(m_System.m_PipelineStage == PIPELINE_STAGE_JUMP_DELAY_SLOT ? m_System.m_JumpToLocation + 4 : m_PROGRAM_COUNTER + 8);
+}
+
 void R4300iOp::REGIMM_BGEZALL()
 {
     if (m_GPR[m_Opcode.rs].DW >= 0)
     {
-        m_System.DelayedRelativeJump(((int16_t)m_Opcode.offset << 2) + 4);
+        m_System.DelayedRelativeJump((m_Opcode.signedOffset << 2) + 4);
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
     m_GPR[31].DW = (int32_t)(m_System.m_PipelineStage == PIPELINE_STAGE_JUMP_DELAY_SLOT ? m_System.m_JumpToLocation + 4 : m_PROGRAM_COUNTER + 8);
 }
 
 void R4300iOp::REGIMM_TEQI()
 {
-    if (m_GPR[m_Opcode.rs].DW == (int64_t)((int16_t)m_Opcode.immediate))
+    if (m_GPR[m_Opcode.rs].DW == (int64_t)m_Opcode.signedImmediate)
     {
         m_Reg.TriggerException(EXC_TRAP);
     }
@@ -2249,7 +2447,7 @@ void R4300iOp::REGIMM_TEQI()
 
 void R4300iOp::REGIMM_TGEI()
 {
-    if (m_GPR[m_Opcode.rs].DW >= (int64_t)((int16_t)m_Opcode.immediate))
+    if (m_GPR[m_Opcode.rs].DW >= (int64_t)m_Opcode.signedImmediate)
     {
         m_Reg.TriggerException(EXC_TRAP);
     }
@@ -2257,7 +2455,7 @@ void R4300iOp::REGIMM_TGEI()
 
 void R4300iOp::REGIMM_TGEIU()
 {
-    int32_t imm32 = (int16_t)m_Opcode.immediate;
+    int32_t imm32 = m_Opcode.signedImmediate;
     int64_t imm64;
 
     imm64 = imm32;
@@ -2269,7 +2467,7 @@ void R4300iOp::REGIMM_TGEIU()
 
 void R4300iOp::REGIMM_TLTI()
 {
-    if (m_GPR[m_Opcode.rs].DW < (int64_t)((int16_t)m_Opcode.immediate))
+    if (m_GPR[m_Opcode.rs].DW < (int64_t)m_Opcode.signedImmediate)
     {
         m_Reg.TriggerException(EXC_TRAP);
     }
@@ -2277,7 +2475,7 @@ void R4300iOp::REGIMM_TLTI()
 
 void R4300iOp::REGIMM_TLTIU()
 {
-    int32_t imm32 = (int16_t)m_Opcode.immediate;
+    int32_t imm32 = m_Opcode.signedImmediate;
     int64_t imm64;
 
     imm64 = imm32;
@@ -2289,7 +2487,7 @@ void R4300iOp::REGIMM_TLTIU()
 
 void R4300iOp::REGIMM_TNEI()
 {
-    if (m_GPR[m_Opcode.rs].DW != (int64_t)((int16_t)m_Opcode.immediate))
+    if (m_GPR[m_Opcode.rs].DW != (int64_t)m_Opcode.signedImmediate)
     {
         m_Reg.TriggerException(EXC_TRAP);
     }
@@ -2304,18 +2502,43 @@ void R4300iOp::COP0_MF()
 
 void R4300iOp::COP0_DMF()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rt].DW = m_Reg.Cop0_MF((CRegisters::COP0Reg)m_Opcode.rd);
 }
 
 void R4300iOp::COP0_MT()
 {
-    m_Reg.Cop0_MT((CRegisters::COP0Reg)m_Opcode.rd, (int64_t)m_GPR[m_Opcode.rt].W[0]);
+    m_Reg.Cop0_MT((CRegisters::COP0Reg)m_Opcode.rd, m_GPR[m_Opcode.rt].UDW);
+    TestInterruptPending();
 }
 
 void R4300iOp::COP0_DMT()
 {
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_Reg.Cop0_MT((CRegisters::COP0Reg)m_Opcode.rd, m_GPR[m_Opcode.rt].UDW);
+    TestInterruptPending();
 }
+
+void R4300iOp::TestInterruptPending()
+{
+    if (!m_Reg.InterruptPending())
+    {
+        return;
+    }
+    if (m_System.m_PipelineStage == PIPELINE_STAGE_NORMAL)
+    {
+        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
+        m_System.m_JumpToLocation = m_PROGRAM_COUNTER + 4;
+    }
+    m_System.m_TestTimer = true;
+}
+
 // COP0 CO functions
 
 void R4300iOp::COP0_CO_TLBR()
@@ -2338,6 +2561,16 @@ void R4300iOp::COP0_CO_TLBP()
     m_TLB.Probe();
 }
 
+void R4300iOp::COP0_NOP()
+{
+    // CFC0, CTC0 and BC0 are decoded but do nothing
+}
+
+void R4300iOp::COP0_CO_NOP()
+{
+    // Undefined COP0 functions do not raise a reserved instruction exception, they act as a NOP
+}
+
 void R4300iOp::COP0_CO_ERET()
 {
     m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
@@ -2351,6 +2584,7 @@ void R4300iOp::COP0_CO_ERET()
         m_System.m_JumpToLocation = m_Reg.EPC_REGISTER;
         m_Reg.STATUS_REGISTER.ExceptionLevel = 0;
     }
+    m_TLB.COP0StatusChanged();
     m_LLBit = 0;
     m_Reg.CheckInterrupts();
     m_System.m_TestTimer = true;
@@ -2383,6 +2617,10 @@ void R4300iOp::COP1_DMF()
     {
         return;
     }
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     m_GPR[m_Opcode.rt].DW = *(int64_t *)m_FPR_D[m_Opcode.fs];
 }
 
@@ -2410,6 +2648,10 @@ void R4300iOp::COP1_DMT()
     {
         return;
     }
+    if (Test64BitInstructionException())
+    {
+        return;
+    }
     *(int64_t *)m_FPR_D[m_Opcode.fs] = m_GPR[m_Opcode.rt].DW;
 }
 
@@ -2433,7 +2675,7 @@ void R4300iOp::COP1_BCF()
     m_System.m_PipelineStage = PIPELINE_STAGE_DELAY_SLOT;
     if ((m_FPCR[31] & FPCSR_C) == 0)
     {
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + ((int16_t)m_Opcode.offset << 2) + 4;
+        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + (m_Opcode.signedOffset << 2) + 4;
     }
     else
     {
@@ -2450,7 +2692,7 @@ void R4300iOp::COP1_BCT()
     m_System.m_PipelineStage = PIPELINE_STAGE_DELAY_SLOT;
     if ((m_FPCR[31] & FPCSR_C) != 0)
     {
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + ((int16_t)m_Opcode.offset << 2) + 4;
+        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + (m_Opcode.signedOffset << 2) + 4;
     }
     else
     {
@@ -2467,12 +2709,11 @@ void R4300iOp::COP1_BCFL()
     if ((m_FPCR[31] & FPCSR_C) == 0)
     {
         m_System.m_PipelineStage = PIPELINE_STAGE_DELAY_SLOT;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + ((int16_t)m_Opcode.offset << 2) + 4;
+        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + (m_Opcode.signedOffset << 2) + 4;
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
@@ -2485,12 +2726,11 @@ void R4300iOp::COP1_BCTL()
     if ((m_FPCR[31] & FPCSR_C) != 0)
     {
         m_System.m_PipelineStage = PIPELINE_STAGE_DELAY_SLOT;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + ((int16_t)m_Opcode.offset << 2) + 4;
+        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + (m_Opcode.signedOffset << 2) + 4;
     }
     else
     {
-        m_System.m_PipelineStage = PIPELINE_STAGE_JUMP;
-        m_System.m_JumpToLocation = (m_PROGRAM_COUNTER) + 8;
+        m_System.AnnulDelaySlot();
     }
 }
 
@@ -3479,7 +3719,7 @@ void R4300iOp::UnknownOpcode()
     else
     {
         R4300iInstruction Opcode(m_PROGRAM_COUNTER, m_Opcode.Value);
-        g_Notify->DisplayError(stdstr_f("%s: %08X\n%s %s\n\nStopping emulation", GS(MSG_UNHANDLED_OP), (m_PROGRAM_COUNTER), Opcode.Name(), Opcode.Param()).c_str());
+        g_Notify->DisplayError(stdstr_f("%s: %08X\n%s %s\n\nStopping emulation", GS(MSG_UNHANDLED_OP), (m_PROGRAM_COUNTER), Opcode.Name().c_str(), Opcode.Param().c_str()).c_str());
         m_System.m_EndEmulation = true;
 
         g_Notify->BreakPoint(__FILE__, __LINE__);
@@ -3491,6 +3731,26 @@ bool R4300iOp::TestCop1UsableException(void)
     if (m_Reg.STATUS_REGISTER.CU1 == 0)
     {
         m_Reg.TriggerException(EXC_CPU, 1);
+        return true;
+    }
+    return false;
+}
+
+uint32_t R4300iOp::PartialWordOffset(uint64_t Address) const
+{
+    return m_TLB.ReverseEndian() ? (Address & 3) ^ 3 : Address & 3;
+}
+
+uint32_t R4300iOp::PartialDoubleWordOffset(uint64_t Address) const
+{
+    return m_TLB.ReverseEndian() ? (Address & 7) ^ 7 : Address & 7;
+}
+
+bool R4300iOp::Test64BitInstructionException(void)
+{
+    if (!m_TLB.Allow64BitInstructions())
+    {
+        m_Reg.TriggerException(EXC_II);
         return true;
     }
     return false;

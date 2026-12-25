@@ -1,4 +1,5 @@
 #pragma once
+#include <Common/Platform.h>
 #include <stdint.h>
 
 // The recompilers call these through the vtable (Read32 first, then Write32).

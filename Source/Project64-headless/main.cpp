@@ -173,6 +173,11 @@ public:
         fprintf(stderr, "error: core breakpoint at %s:%d\n", FileName, LineNumber);
         ErrorReported();
     }
+    void ISViewerOutput(const char * Text, size_t Length) const override
+    {
+        fwrite(Text, 1, Length, stdout);
+        fflush(stdout);
+    }
     void AppInitDone(void) override
     {
     }

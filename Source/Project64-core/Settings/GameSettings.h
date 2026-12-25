@@ -23,7 +23,9 @@ struct GameSettings
     bool syncToAudio;
     bool fullSpeed;
     bool fastSP;
+#if defined(__i386__) || defined(_M_IX86)
     bool core32Bit;
+#endif
     bool rspAudioSignal;
     bool regCaching;
     bool fpuRegCaching;
@@ -43,7 +45,12 @@ extern GameSettings g_GameSettings;
 
 inline bool GameLinkBlocks(void)
 {
+#if defined(__amd64__) || defined(_M_X64)
+    // x64 eager linking uses the lazy linking until the background optimization is in place
+    return false;
+#else
     return g_GameSettings.blockLinkingMode == BlockLinking_Eager && !g_DebugSettings.haveWriteBP && !g_DebugSettings.haveReadBP;
+#endif
 }
 
 void SetupGameSettings(void);

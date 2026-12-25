@@ -504,22 +504,22 @@ void RSPOp::BGTZ(void)
 
 void RSPOp::ADDI(void)
 {
-    m_GPR[m_OpCode.rt].W = m_GPR[m_OpCode.rs].W + (int16_t)m_OpCode.immediate;
+    m_GPR[m_OpCode.rt].W = m_GPR[m_OpCode.rs].W + m_OpCode.signedImmediate;
 }
 
 void RSPOp::ADDIU(void)
 {
-    m_GPR[m_OpCode.rt].UW = m_GPR[m_OpCode.rs].UW + (uint32_t)((int16_t)m_OpCode.immediate);
+    m_GPR[m_OpCode.rt].UW = m_GPR[m_OpCode.rs].UW + (uint32_t)m_OpCode.signedImmediate;
 }
 
 void RSPOp::SLTI(void)
 {
-    m_GPR[m_OpCode.rt].W = (m_GPR[m_OpCode.rs].W < (int16_t)m_OpCode.immediate) ? 1 : 0;
+    m_GPR[m_OpCode.rt].W = (m_GPR[m_OpCode.rs].W < m_OpCode.signedImmediate) ? 1 : 0;
 }
 
 void RSPOp::SLTIU(void)
 {
-    m_GPR[m_OpCode.rt].W = (m_GPR[m_OpCode.rs].UW < (uint32_t)(int16_t)m_OpCode.immediate) ? 1 : 0;
+    m_GPR[m_OpCode.rt].W = (m_GPR[m_OpCode.rs].UW < (uint32_t)m_OpCode.signedImmediate) ? 1 : 0;
 }
 
 void RSPOp::ANDI(void)
@@ -554,13 +554,13 @@ void RSPOp::COP2(void)
 
 void RSPOp::LB(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     m_GPR[m_OpCode.rt].W = *(int8_t *)(m_DMEM + ((Address ^ 3) & 0xFFF));
 }
 
 void RSPOp::LH(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     if ((Address & 0x1) != 0)
     {
         m_GPR[m_OpCode.rt].UHW[0] = *(uint8_t *)(m_DMEM + (((Address + 0) & 0xFFF) ^ 3)) << 8;
@@ -575,7 +575,7 @@ void RSPOp::LH(void)
 
 void RSPOp::LW(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     if ((Address & 0x3) != 0)
     {
         m_GPR[m_OpCode.rt].UW = *(uint8_t *)(m_DMEM + (((Address + 0) & 0xFFF) ^ 3)) << 24;
@@ -591,13 +591,13 @@ void RSPOp::LW(void)
 
 void RSPOp::LBU(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     m_GPR[m_OpCode.rt].UW = *(uint8_t *)(m_DMEM + ((Address ^ 3) & 0xFFF));
 }
 
 void RSPOp::LHU(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     if ((Address & 0x1) != 0)
     {
         m_GPR[m_OpCode.rt].UHW[0] = *(uint8_t *)(m_DMEM + (((Address + 0) & 0xFFF) ^ 3)) << 8;
@@ -612,7 +612,7 @@ void RSPOp::LHU(void)
 
 void RSPOp::LWU(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     if ((Address & 0x3) != 0)
     {
         m_GPR[m_OpCode.rt].UW = *(uint8_t *)(m_DMEM + (((Address + 0) & 0xFFF) ^ 3)) << 24;
@@ -628,13 +628,13 @@ void RSPOp::LWU(void)
 
 void RSPOp::SB(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     *(uint8_t *)(m_DMEM + ((Address ^ 3) & 0xFFF)) = m_GPR[m_OpCode.rt].UB[0];
 }
 
 void RSPOp::SH(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     if ((Address & 0x1) != 0)
     {
         *(uint8_t *)(m_DMEM + ((Address ^ 3) & 0xFFF)) = (m_GPR[m_OpCode.rt].UHW[0] >> 8);
@@ -648,7 +648,7 @@ void RSPOp::SH(void)
 
 void RSPOp::SW(void)
 {
-    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + (short)m_OpCode.offset) & 0xFFF;
+    uint32_t Address = (uint32_t)(m_GPR[m_OpCode.base].W + m_OpCode.signedOffset) & 0xFFF;
     if ((Address & 0x3) != 0)
     {
         *(uint8_t *)(m_DMEM + (((Address + 0) ^ 3) & 0xFFF)) = (m_GPR[m_OpCode.rt].UW >> 24) & 0xFF;
@@ -719,6 +719,11 @@ void RSPOp::Special_JALR(void)
 
 void RSPOp::Special_BREAK(void)
 {
+    if (g_RspCallbacks != nullptr)
+    {
+        m_RSPRegisterHandler->Break(0);
+        return;
+    }
     RSP_Running = false;
     *m_SP_STATUS_REG |= (SP_STATUS_HALT | SP_STATUS_BROKE);
     if ((*m_SP_STATUS_REG & SP_STATUS_INTR_BREAK) != 0)
@@ -814,6 +819,20 @@ void RSPOp::Cop0_MF(void)
     {
         g_RSPDebugger->RDP_LogMF0(*m_SP_PC_REG, m_OpCode.rd);
     }
+    if (g_RspCallbacks != nullptr && m_OpCode.rd == 7)
+    {
+        m_GPR[m_OpCode.rt].UW = m_RSPRegisterHandler->ReadSemaphore();
+        return;
+    }
+    if (g_RspCallbacks != nullptr && m_OpCode.rd > 12)
+    {
+        m_GPR[m_OpCode.rt].UW = m_RSPRegisterHandler->ReadCop0Reg(m_OpCode.rd);
+        return;
+    }
+    if (g_RspCallbacks != nullptr && (*m_SP_STATUS_REG & SP_STATUS_HALT) != 0)
+    {
+        RSP_Running = false;
+    }
     switch (m_OpCode.rd)
     {
     case 0: m_GPR[m_OpCode.rt].UW = m_RSPRegisterHandler->ReadReg(RSPRegister_MEM_ADDR); break;
@@ -823,17 +842,7 @@ void RSPOp::Cop0_MF(void)
     case 4: m_GPR[m_OpCode.rt].UW = m_RSPRegisterHandler->ReadReg(RSPRegister_STATUS); break;
     case 5: m_GPR[m_OpCode.rt].UW = *m_SP_DMA_FULL_REG; break;
     case 6: m_GPR[m_OpCode.rt].UW = *m_SP_DMA_BUSY_REG; break;
-    case 7:
-        if (RspMultiThreaded)
-        {
-            m_GPR[m_OpCode.rt].W = *m_SP_SEMAPHORE_REG;
-            *m_SP_SEMAPHORE_REG = 1;
-        }
-        else
-        {
-            m_GPR[m_OpCode.rt].W = 0;
-        }
-        break;
+    case 7: m_GPR[m_OpCode.rt].W = 0; break;
     case 8: m_GPR[m_OpCode.rt].UW = *m_DPC_START_REG; break;
     case 9: m_GPR[m_OpCode.rt].UW = *m_DPC_END_REG; break;
     case 10: m_GPR[m_OpCode.rt].UW = *m_DPC_CURRENT_REG; break;
@@ -849,6 +858,11 @@ void RSPOp::Cop0_MT(void)
     if (LogRDP && CPUMethod() == RSPCpuMethod::Interpreter)
     {
         RDPLog.LogMT0(*m_SP_PC_REG, m_OpCode.rd, m_GPR[m_OpCode.rt].UW);
+    }
+    if (g_RspCallbacks != nullptr)
+    {
+        m_RSPRegisterHandler->WriteCop0Reg(m_OpCode.rd, m_GPR[m_OpCode.rt].UW);
+        return;
     }
     switch (m_OpCode.rd)
     {
@@ -2100,5 +2114,5 @@ void RSPOp::UnknownOpcode(void)
 
 uint32_t RSPOp::BranchIf(bool Condition)
 {
-    return (*m_SP_PC_REG + 4 + (Condition ? ((short)m_OpCode.offset << 2) : 4)) & 0xFFC;
+    return (*m_SP_PC_REG + 4 + (Condition ? (m_OpCode.signedOffset << 2) : 4)) & 0xFFC;
 }

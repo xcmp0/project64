@@ -119,6 +119,33 @@ void BreakPoint()
     *(RecompPos++) = 0xCC;
 }
 
+void CRSPRecompilerOps::ExitIfRspStopped(void)
+{
+    if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT)
+    {
+        m_NextInstruction = RSPPIPELINE_DELAY_SLOT_EXIT;
+        return;
+    }
+    CompConstToVariable(0, &RSP_Running, "RSP_Running");
+    JneLabel8("Running", 0);
+    uint8_t * Jump = RecompPos - 1;
+    MoveConstToVariable(m_CompilePC + 4, m_System.m_SP_PC_REG, "RSP PC");
+    Ret();
+    CPU_Message("   Running:");
+    x86_SetBranch8b(Jump, RecompPos);
+}
+
+void CRSPRecompilerOps::ExitIfRspHalted(void)
+{
+    TestConstToVariable(SP_STATUS_HALT, RSPInfo.SP_STATUS_REG, "SP_STATUS_REG");
+    JeLabel8("NotHalted", 0);
+    uint8_t * Jump = RecompPos - 1;
+    MoveConstToVariable(0, &RSP_Running, "RSP_Running");
+    CPU_Message("   NotHalted:");
+    x86_SetBranch8b(Jump, RecompPos);
+    ExitIfRspStopped();
+}
+
 void CRSPRecompilerOps::CompileBranchExit(uint32_t TargetPC, uint32_t ContinuePC)
 {
     uint32_t * X86Loc = NULL;
@@ -274,7 +301,7 @@ void CRSPRecompilerOps::BEQ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0 && m_OpCode.rt == 0)
         {
@@ -311,7 +338,7 @@ void CRSPRecompilerOps::BEQ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -359,7 +386,7 @@ void CRSPRecompilerOps::BNE(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0 && m_OpCode.rt == 0)
         {
@@ -395,7 +422,7 @@ void CRSPRecompilerOps::BNE(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -429,7 +456,7 @@ void CRSPRecompilerOps::BLEZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0)
         {
@@ -455,7 +482,7 @@ void CRSPRecompilerOps::BLEZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -489,7 +516,7 @@ void CRSPRecompilerOps::BGTZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0)
         {
@@ -512,7 +539,7 @@ void CRSPRecompilerOps::BGTZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -534,7 +561,7 @@ void CRSPRecompilerOps::ADDI(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Immediate = (short)m_OpCode.immediate;
+    int Immediate = m_OpCode.signedImmediate;
     if (m_OpCode.rt == m_OpCode.rs)
     {
         if (Immediate != 0)
@@ -574,7 +601,7 @@ void CRSPRecompilerOps::ADDIU(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Immediate = (short)m_OpCode.immediate;
+    int Immediate = m_OpCode.signedImmediate;
 
     if (m_OpCode.rt == m_OpCode.rs)
     {
@@ -611,7 +638,7 @@ void CRSPRecompilerOps::SLTI(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Immediate = (short)m_OpCode.immediate;
+    int Immediate = m_OpCode.signedImmediate;
     if (Immediate == 0)
     {
         MoveVariableToX86reg(&m_GPR[m_OpCode.rs].UW, GPR_Name(m_OpCode.rs), x86_ECX);
@@ -641,7 +668,7 @@ void CRSPRecompilerOps::SLTIU(void)
 
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    Immediate = (short)m_OpCode.immediate;
+    Immediate = m_OpCode.signedImmediate;
     XorX86RegToX86Reg(x86_ECX, x86_ECX);
     CompConstToVariable(Immediate, &m_GPR[m_OpCode.rs].UW, GPR_Name(m_OpCode.rs));
     Setb(x86_ECX);
@@ -762,7 +789,7 @@ void CRSPRecompilerOps::LUI(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int constant = (short)m_OpCode.offset << 16;
+    int constant = m_OpCode.signedOffset << 16;
     MoveConstToVariable(constant, &m_GPR[m_OpCode.rt].W, GPR_Name(m_OpCode.rt));
 #endif
 }
@@ -787,7 +814,7 @@ void CRSPRecompilerOps::LB(void)
 #ifndef Compile_GPRLoads
     Cheat_r4300iOpcode(&RSPOp::LB, "RSPOp::LB");
 #else
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
     if (IsRegConst(m_OpCode.base))
@@ -825,7 +852,7 @@ void CRSPRecompilerOps::LH(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     uint8_t * Jump[2];
     if (IsRegConst(m_OpCode.base))
     {
@@ -900,7 +927,7 @@ void CRSPRecompilerOps::LW(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     uint8_t * Jump[2];
     if (IsRegConst(m_OpCode.base))
     {
@@ -990,7 +1017,7 @@ void CRSPRecompilerOps::LBU(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     if (IsRegConst(m_OpCode.base))
     {
         char Address[32];
@@ -1029,7 +1056,7 @@ void CRSPRecompilerOps::LHU(void)
 
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     uint8_t * Jump[2];
     if (IsRegConst(m_OpCode.base))
     {
@@ -1108,7 +1135,7 @@ void CRSPRecompilerOps::SB(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     if (IsRegConst(m_OpCode.base))
     {
         char Address[32];
@@ -1160,7 +1187,7 @@ void CRSPRecompilerOps::SH(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     uint8_t * Jump[2];
     if (IsRegConst(m_OpCode.base))
     {
@@ -1233,7 +1260,7 @@ void CRSPRecompilerOps::SW(void)
 #else
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
-    int Offset = (short)m_OpCode.offset;
+    int Offset = m_OpCode.signedOffset;
     uint8_t * Jump[2];
     if (IsRegConst(m_OpCode.base))
     {
@@ -1949,7 +1976,7 @@ void CRSPRecompilerOps::RegImm_BLTZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0)
         {
@@ -1972,7 +1999,7 @@ void CRSPRecompilerOps::RegImm_BLTZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -2006,7 +2033,7 @@ void CRSPRecompilerOps::RegImm_BGEZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0)
         {
@@ -2031,7 +2058,7 @@ void CRSPRecompilerOps::RegImm_BGEZ(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -2059,7 +2086,7 @@ void CRSPRecompilerOps::RegImm_BLTZAL(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0)
         {
@@ -2075,7 +2102,7 @@ void CRSPRecompilerOps::RegImm_BLTZAL(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -2111,7 +2138,7 @@ void CRSPRecompilerOps::RegImm_BGEZAL(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
 
         if (m_OpCode.rs == 0)
         {
@@ -2137,7 +2164,7 @@ void CRSPRecompilerOps::RegImm_BGEZAL(void)
     }
     else if (m_NextInstruction == RSPPIPELINE_DELAY_SLOT_EXIT_DONE)
     {
-        uint32_t Target = (m_CompilePC + ((short)m_OpCode.offset << 2) + 4) & 0xFFC;
+        uint32_t Target = (m_CompilePC + (m_OpCode.signedOffset << 2) + 4) & 0xFFC;
         CompileBranchExit(Target, m_CompilePC + 8);
     }
     else
@@ -2162,6 +2189,27 @@ void CRSPRecompilerOps::Cop0_MF(void)
         PushImm32(str, m_CompilePC);
         MoveConstToX86reg((uint32_t)(&RDPLog), x86_ECX);
         Call_Direct(AddressOf(&CRDPLog::LogMF0), "CRDPLog::LogMF0");
+    }
+
+    if (g_RspCallbacks != nullptr && m_OpCode.rd == 7)
+    {
+        Cheat_r4300iOpcodeNoMessage(&RSPOp::Cop0_MF, "RSPOp::Cop0_MF");
+        if (m_OpCode.rt == 0)
+        {
+            MoveConstToVariable(0, &m_GPR[0].W, GPR_Name(0));
+        }
+        ExitIfRspHalted();
+        return;
+    }
+    if (g_RspCallbacks != nullptr && m_OpCode.rd > 12)
+    {
+        Cheat_r4300iOpcodeNoMessage(&RSPOp::Cop0_MF, "RSPOp::Cop0_MF");
+        if (m_OpCode.rt == 0)
+        {
+            MoveConstToVariable(0, &m_GPR[0].W, GPR_Name(0));
+        }
+        ExitIfRspStopped();
+        return;
     }
 
 #ifndef Compile_Cop0
@@ -2275,6 +2323,10 @@ void CRSPRecompilerOps::Cop0_MF(void)
     default:
         g_Notify->DisplayError(stdstr_f("We have not implemented RSP MF CP0 reg %s (%d)", COP0_Name(m_OpCode.rd), m_OpCode.rd).c_str());
     }
+    if (g_RspCallbacks != nullptr)
+    {
+        ExitIfRspHalted();
+    }
 #else
     g_Notify->BreakPoint(__FILE__, __LINE__);
 #endif
@@ -2296,6 +2348,14 @@ void CRSPRecompilerOps::Cop0_MT(void)
         PushImm32(str, m_CompilePC);
         MoveConstToX86reg((uint32_t)(&RDPLog), x86_ECX);
         Call_Direct(AddressOf(&CRDPLog::LogMT0), "CRDPLog::LogMT0");
+    }
+
+    if (g_RspCallbacks != nullptr)
+    {
+        Cheat_r4300iOpcodeNoMessage(&RSPOp::Cop0_MT, "RSPOp::Cop0_MT");
+        ExitIfRspStopped();
+        ExitIfImemDmaRead();
+        return;
     }
 
 #ifndef Compile_Cop0
@@ -2419,20 +2479,26 @@ void CRSPRecompilerOps::Cop0_MT(void)
 #else
     g_Notify->BreakPoint(__FILE__, __LINE__);
 #endif
-    if (m_OpCode.rd == 2 && !ChangedPC)
+    ExitIfImemDmaRead();
+}
+
+void CRSPRecompilerOps::ExitIfImemDmaRead(void)
+{
+    if (m_OpCode.rd != 2 || ChangedPC)
     {
-        uint8_t * Jump;
-
-        TestConstToVariable(0x1000, RSPInfo.SP_MEM_ADDR_REG, "RSPInfo.SP_MEM_ADDR_REG");
-        JeLabel8("DontExit", 0);
-        Jump = RecompPos - 1;
-
-        MoveConstToVariable(m_CompilePC + 4, m_System.m_SP_PC_REG, "RSP PC");
-        Ret();
-
-        CPU_Message("DontExit:");
-        x86_SetBranch8b(Jump, RecompPos);
+        return;
     }
+    uint8_t * Jump;
+
+    TestConstToVariable(0x1000, RSPInfo.SP_MEM_ADDR_REG, "RSPInfo.SP_MEM_ADDR_REG");
+    JeLabel8("DontExit", 0);
+    Jump = RecompPos - 1;
+
+    MoveConstToVariable(m_CompilePC + 4, m_System.m_SP_PC_REG, "RSP PC");
+    Ret();
+
+    CPU_Message("DontExit:");
+    x86_SetBranch8b(Jump, RecompPos);
 }
 
 // COP2 functions
@@ -3035,7 +3101,7 @@ uint32_t CRSPRecompilerOps::WriteToAccum2(int Location, int PC, bool RecursiveCa
         case RSP_BNE:
         case RSP_BLEZ:
         case RSP_BGTZ:
-            BranchImmed = (short)RspOp.offset;
+            BranchImmed = RspOp.signedOffset;
             if (Compiler.bAudioUcode)
             {
                 RSPOpcode NextOp;
@@ -3046,7 +3112,7 @@ uint32_t CRSPRecompilerOps::WriteToAccum2(int Location, int PC, bool RecursiveCa
                     break;
                 }
                 // If the opcode (which is 8 bytes before the destination and also a J backward) then ignore this
-                BranchImmed = (PC + ((short)RspOp.offset << 2) + 4) & 0xFFC;
+                BranchImmed = (PC + (RspOp.signedOffset << 2) + 4) & 0xFFC;
                 NextOp.Value = *(uint32_t *)(RSPInfo.IMEM + ((BranchImmed - 8) & 0xFFC));
 
                 if (RspOp.op == RSP_J && (int)(RspOp.target << 2) < PC)
@@ -3054,7 +3120,7 @@ uint32_t CRSPRecompilerOps::WriteToAccum2(int Location, int PC, bool RecursiveCa
                     break;
                 }
             }
-            BranchTarget = (PC + ((short)RspOp.offset << 2) + 4) & 0xFFC;
+            BranchTarget = (PC + (RspOp.signedOffset << 2) + 4) & 0xFFC;
             Instruction_State = RSPPIPELINE_DO_DELAY_SLOT;
             break;
         case RSP_ADDI:
@@ -3374,7 +3440,7 @@ bool CRSPRecompilerOps::WriteToVectorDest2(uint32_t DestReg, int PC, bool Recurs
         case RSP_BNE:
         case RSP_BLEZ:
         case RSP_BGTZ:
-            BranchImmed = (short)RspOp.offset;
+            BranchImmed = RspOp.signedOffset;
             if (Compiler.bAudioUcode)
             {
                 RSPOpcode NextOp;
@@ -3385,14 +3451,14 @@ bool CRSPRecompilerOps::WriteToVectorDest2(uint32_t DestReg, int PC, bool Recurs
                     break;
                 }
                 // If the opcode (which is 8 bytes before the destination and also a J backward) then ignore this
-                BranchImmed = (PC + ((short)RspOp.offset << 2) + 4) & 0xFFC;
+                BranchImmed = (PC + (RspOp.signedOffset << 2) + 4) & 0xFFC;
                 RSP_LW_IMEM(BranchImmed - 8, &NextOp.Value);
                 if (RspOp.op == RSP_J && (int)(RspOp.target << 2) < PC)
                 {
                     break;
                 }
             }
-            BranchTarget = (PC + ((short)RspOp.offset << 2) + 4) & 0xFFC;
+            BranchTarget = (PC + (RspOp.signedOffset << 2) + 4) & 0xFFC;
             Instruction_State = RSPPIPELINE_DO_DELAY_SLOT;
             break;
         case RSP_ADDI:
@@ -7292,7 +7358,7 @@ void CRSPRecompilerOps::Opcode_LDV(void)
 #else
     char Reg[256];
     int offset = (m_OpCode.voffset << 3);
-    uint8_t * Jump[2];
+    uint8_t *Jump[3], *LoopEntry;
 
     CPU_Message("  %X %s", m_CompilePC, RSPInstruction(m_CompilePC, m_OpCode.Value).NameAndParam().c_str());
 
@@ -7338,14 +7404,33 @@ void CRSPRecompilerOps::Opcode_LDV(void)
         AddConstToX86Reg(x86_EBX, offset);
     }
     AndConstToX86Reg(x86_EBX, 0x0fff);
-    TestConstToX86Reg(7, x86_EBX);
+    TestConstToX86Reg(3, x86_EBX);
     JneLabel32("Unaligned", 0);
     Jump[0] = RecompPos - 4;
+    CompConstToX86reg(x86_EBX, 0xFFC);
+    JeLabel32("Unaligned", 0);
+    Jump[2] = RecompPos - 4;
 
     CompilerToggleBuffer();
     CPU_Message("   Unaligned:");
     x86_SetBranch32b(Jump[0], RecompPos);
-    Cheat_r4300iOpcodeNoMessage(&RSPOp::LDV, "RSPOp::LDV");
+    x86_SetBranch32b(Jump[2], RecompPos);
+    sprintf(Reg, "m_Vect[%i].UB[%i]", m_OpCode.rt, 15 - m_OpCode.del);
+    MoveOffsetToX86reg((size_t)&m_Vect[m_OpCode.vt].u8((uint8_t)(15 - m_OpCode.del)), Reg, x86_EDI);
+    MoveConstToX86reg(m_OpCode.del == 12 ? 4 : 8, x86_ECX);
+
+    CPU_Message("   Loop:");
+    LoopEntry = RecompPos;
+    MoveX86RegToX86Reg(x86_EBX, x86_EAX);
+    AndConstToX86Reg(x86_EAX, 0x0fff);
+    XorConstToX86Reg(x86_EAX, 3);
+    MoveN64MemToX86regByte(x86_EDX, x86_EAX);
+    MoveX86regByteToX86regPointer(x86_EDX, x86_EDI);
+    IncX86reg(x86_EBX); // Address
+    DecX86reg(x86_EDI); // Vector pointer
+    DecX86reg(x86_ECX); // Counter
+    JneLabel8("Loop", 0);
+    x86_SetBranch8b(RecompPos - 1, LoopEntry);
     JmpLabel32("Done", 0);
     Jump[1] = RecompPos - 4;
     CompilerToggleBuffer();

@@ -51,6 +51,7 @@ public:
     void DisplayMessage2(const char * Message) const override;
     bool AskYesNoQuestion(const char * Question) const override;
     void BreakPoint(const char * FileName, int32_t LineNumber) override;
+    void ISViewerOutput(const char * Text, size_t Length) const override;
     void AppInitDone(void) override;
     bool ProcessGuiMessages(void) const override;
     void ChangeFullScreen(void) const override;

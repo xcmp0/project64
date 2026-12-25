@@ -1,13 +1,14 @@
-#include "stdafx.h"
-
 #include "N64Rom.h"
 #include "SystemGlobals.h"
 #include <Common/IniFile.h>
 #include <Common/MemoryManagement.h>
-#include <Common/Platform.h>
+#include <Common/Trace.h>
 #include <Common/md5.h>
 #include <Project64-core/3rdParty/zip.h>
 #include <Project64-core/N64System/GameKeys.h>
+#include <Project64-core/Notification.h>
+#include <Project64-core/Settings.h>
+#include <Project64-core/TraceModulesProject64.h>
 #include <memory>
 
 #ifdef _WIN32

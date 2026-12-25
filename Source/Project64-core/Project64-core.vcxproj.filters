@@ -123,9 +123,6 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="stdafx.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="AppInit.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -285,6 +282,9 @@
     <ClCompile Include="Multilanguage\Language.cpp">
       <Filter>Source Files\Multilanguage</Filter>
     </ClCompile>
+    <ClCompile Include="N64System\Mips\DataCache.cpp">
+      <Filter>Source Files\N64 System\Mips</Filter>
+    </ClCompile>
     <ClCompile Include="N64System\Mips\Disk.cpp">
       <Filter>Source Files\N64 System\Mips</Filter>
     </ClCompile>
@@ -295,6 +295,9 @@
       <Filter>Source Files\N64 System</Filter>
     </ClCompile>
     <ClCompile Include="N64System\Mips\GBCart.cpp">
+      <Filter>Source Files\N64 System\Mips</Filter>
+    </ClCompile>
+    <ClCompile Include="N64System\Mips\InstructionCache.cpp">
       <Filter>Source Files\N64 System\Mips</Filter>
     </ClCompile>
     <ClCompile Include="N64System\Mips\Transferpak.cpp">
@@ -399,6 +402,9 @@
     <ClCompile Include="N64System\Mips\R4300iInstruction.cpp">
       <Filter>Source Files\N64 System\Mips</Filter>
     </ClCompile>
+    <ClCompile Include="N64System\Mips\R4300iRegisterName.cpp">
+      <Filter>Source Files\N64 System\Mips</Filter>
+    </ClCompile>
     <ClCompile Include="N64System\MemoryHandler\ISViewerHandler.cpp">
       <Filter>Source Files\N64 System\MemoryHandler</Filter>
     </ClCompile>
@@ -437,9 +443,6 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="stdafx.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="AppInit.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -647,6 +650,9 @@
     <ClInclude Include="TraceModulesProject64.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="N64System\Mips\DataCache.h">
+      <Filter>Header Files\N64 System\Mips</Filter>
+    </ClInclude>
     <ClInclude Include="N64System\Mips\Disk.h">
       <Filter>Header Files\N64 System\Mips</Filter>
     </ClInclude>
@@ -660,6 +666,9 @@
       <Filter>Header Files\N64 System\Mips</Filter>
     </ClInclude>
     <ClInclude Include="N64System\Mips\GBCart.h">
+      <Filter>Header Files\N64 System\Mips</Filter>
+    </ClInclude>
+    <ClInclude Include="N64System\Mips\InstructionCache.h">
       <Filter>Header Files\N64 System\Mips</Filter>
     </ClInclude>
     <ClInclude Include="RomList\RomList.h">
@@ -788,7 +797,10 @@
     <ClInclude Include="N64System\Mips\R4300iInstruction.h">
       <Filter>Header Files\N64 System\Mips</Filter>
     </ClInclude>
-    <ClInclude Include="N64System\Mips\R4300iOpcode.h">
+    <ClInclude Include="N64System\Mips\R4300iRegisterName.h">
+      <Filter>Header Files\N64 System\Mips</Filter>
+    </ClInclude>
+    <ClInclude Include="N64System\Mips\R4300iOpCodes.h">
       <Filter>Header Files\N64 System\Mips</Filter>
     </ClInclude>
     <ClInclude Include="N64System\MemoryHandler\ISViewerHandler.h">

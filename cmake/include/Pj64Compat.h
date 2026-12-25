@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -22,6 +23,8 @@
 
 #ifdef __cplusplus
 #include <algorithm>
+#include <cstddef>
+using std::nullptr_t;
 #endif
 
 #ifndef _WIN32

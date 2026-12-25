@@ -1,18 +1,16 @@
-#include "stdafx.h"
-
 #include "TLB.h"
 #include <Project64-core/Debugger.h>
-#include <Project64-core/N64System/Mips/MemoryVirtualMem.h>
-#include <Project64-core/N64System/Mips/Register.h>
 #include <Project64-core/N64System/Recompiler/Recompiler.h>
 #include <Project64-core/N64System/SystemGlobals.h>
+#include <Project64-core/TraceModulesProject64.h>
 
 CTLB::CTLB(CMipsMemoryVM & MMU, CRegisters & Reg, CRecompiler *& Recomp) :
     m_MMU(MMU),
     m_Reg(Reg),
     m_Recomp(Recomp),
     m_PrivilegeMode(PrivilegeMode_Kernel),
-    m_AddressSize32bit(true)
+    m_AddressSize32bit(true),
+    m_ReverseEndian(false)
 {
     WriteTrace(TraceTLB, TraceDebug, "Start");
     memset(m_tlb, 0, sizeof(m_tlb));
@@ -197,7 +195,9 @@ void CTLB::WriteEntry(uint32_t Index, bool Random)
 
 void CTLB::COP0StatusChanged(void)
 {
-    m_PrivilegeMode = m_Reg.STATUS_REGISTER.PrivilegeMode;
+    bool ExceptionMode = m_Reg.STATUS_REGISTER.ExceptionLevel || m_Reg.STATUS_REGISTER.ErrorLevel;
+    m_PrivilegeMode = ExceptionMode ? PrivilegeMode_Kernel : m_Reg.STATUS_REGISTER.PrivilegeMode;
+    m_ReverseEndian = m_PrivilegeMode == PrivilegeMode_User && m_Reg.STATUS_REGISTER.RE;
     switch (m_PrivilegeMode)
     {
     case PrivilegeMode_Kernel:
@@ -233,6 +233,7 @@ void CTLB::SetupTLB_Entry(uint32_t Index, bool Random)
     m_FastTlb[FastIndx].PHYSEND = m_FastTlb[FastIndx].PHYSSTART + m_FastTlb[FastIndx].Length;
     m_FastTlb[FastIndx].VALID = m_tlb[Index].EntryLo0.V != 0;
     m_FastTlb[FastIndx].DIRTY = m_tlb[Index].EntryLo0.D != 0;
+    m_FastTlb[FastIndx].CACHED = m_tlb[Index].EntryLo0.C != CacheCoherency_Uncached;
     m_FastTlb[FastIndx].GLOBAL = m_tlb[Index].EntryLo0.GLOBAL & m_tlb[Index].EntryLo1.GLOBAL;
     m_FastTlb[FastIndx].ValidEntry = false;
     m_FastTlb[FastIndx].Random = Random;
@@ -251,6 +252,7 @@ void CTLB::SetupTLB_Entry(uint32_t Index, bool Random)
     m_FastTlb[FastIndx].PHYSEND = m_FastTlb[FastIndx].PHYSSTART + m_FastTlb[FastIndx].Length;
     m_FastTlb[FastIndx].VALID = m_tlb[Index].EntryLo1.V != 0;
     m_FastTlb[FastIndx].DIRTY = m_tlb[Index].EntryLo1.D != 0;
+    m_FastTlb[FastIndx].CACHED = m_tlb[Index].EntryLo1.C != CacheCoherency_Uncached;
     m_FastTlb[FastIndx].GLOBAL = m_tlb[Index].EntryLo0.GLOBAL & m_tlb[Index].EntryLo1.GLOBAL;
     m_FastTlb[FastIndx].ValidEntry = false;
     m_FastTlb[FastIndx].Random = Random;
@@ -305,12 +307,21 @@ void CTLB::TLB_Unmaped(uint32_t VAddr, uint32_t Len)
 
 bool CTLB::VAddrToPAddr(uint64_t VAddr, uint32_t & PAddr, bool & MemoryUnused)
 {
+    bool Cached;
+    return VAddrToPAddrCached(VAddr, PAddr, MemoryUnused, Cached);
+}
+
+bool CTLB::VAddrToPAddrCached(uint64_t VAddr, uint32_t & PAddr, bool & MemoryUnused, bool & Cached)
+{
     MemoryUnused = false;
+    Cached = false;
+#if defined(__i386__) || defined(_M_IX86)
     if (g_GameSettings.core32Bit && (uint64_t)((int32_t)VAddr) != VAddr)
     {
         MemoryUnused = true;
         return false;
     }
+#endif
     MemorySegment Segment = VAddrMemorySegment(VAddr);
     if (Segment == MemorySegment_Mapped)
     {
@@ -320,7 +331,7 @@ bool CTLB::VAddrToPAddr(uint64_t VAddr, uint32_t & PAddr, bool & MemoryUnused)
             {
                 continue;
             }
-            if ((VAddr & 0xE000000000000000) != ((uint64_t)m_tlb[i].EntryHi.R() << 62))
+            if ((VAddr & 0xC000000000000000) != ((uint64_t)m_tlb[i].EntryHi.R() << 62))
             {
                 continue;
             }
@@ -333,7 +344,8 @@ bool CTLB::VAddrToPAddr(uint64_t VAddr, uint32_t & PAddr, bool & MemoryUnused)
             }
             uint64_t AddressSelect = ((m_tlb[i].PageMask.Mask << 12) | 0xfff) + 1;
             COP0EntryLo EntryLo = (VAddr & AddressSelect) != 0 ? m_tlb[i].EntryLo1 : m_tlb[i].EntryLo0;
-            PAddr = (uint32_t)((EntryLo.PFN << 12) + (VAddr & (PageMask | 0x1fff)));
+            PAddr = (uint32_t)((EntryLo.PFN << 12) + (VAddr & (PageMask | 0xfff)));
+            Cached = EntryLo.C != CacheCoherency_Uncached;
             return true;
         }
         return false;
@@ -345,8 +357,24 @@ bool CTLB::VAddrToPAddr(uint64_t VAddr, uint32_t & PAddr, bool & MemoryUnused)
     }
     if (Segment == MemorySegment_Direct32 || Segment == MemorySegment_Cached32)
     {
+        bool Kseg0 = (uint64_t)((int32_t)VAddr) == VAddr;
+        bool Kseg0Uncached = Kseg0 && (m_Reg.CONFIG_REGISTER & 7) == CacheCoherency_Uncached;
         PAddr = VAddr & 0x7FFFFFFF;
+        Cached = Segment == MemorySegment_Cached32 && !Kseg0Uncached;
         return true;
+    }
+    return false;
+}
+
+bool CTLB::VAddrCached(uint32_t VAddr) const
+{
+    for (uint32_t i = 0; i < 64; i++)
+    {
+        const FASTTLB & Entry = m_FastTlb[i];
+        if (Entry.ValidEntry && Entry.VALID && VAddr >= Entry.VSTART && VAddr <= Entry.VEND)
+        {
+            return Entry.CACHED;
+        }
     }
     return false;
 }
@@ -357,7 +385,7 @@ MemorySegment CTLB::VAddrMemorySegment(uint64_t VAddr)
     {
         if ((uint64_t)((int32_t)VAddr) != VAddr)
         {
-            return MemorySegment_Unused;
+            return (VAddr & 0x80000000) != 0 ? MemorySegment_Unused : MemorySegment_Mapped;
         }
         uint32_t VAddr32 = (uint32_t)VAddr;
         if (m_PrivilegeMode == PrivilegeMode_Kernel)
@@ -515,7 +543,7 @@ MemorySegment CTLB::VAddrMemorySegment(uint64_t VAddr)
             return MemorySegment_Mapped;
         }
     }
-    else if (m_PrivilegeMode == PrivilegeMode_Kernel)
+    else if (m_PrivilegeMode == PrivilegeMode_Supervisor)
     {
         if (VAddr <= 0x000000ffffffffffull) //xsuseg
         {

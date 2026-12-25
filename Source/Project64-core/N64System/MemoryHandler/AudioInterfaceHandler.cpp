@@ -1,9 +1,9 @@
-#include "stdafx.h"
-
 #include "AudioInterfaceHandler.h"
-#include <Project64-core\N64System\Mips\Register.h>
-#include <Project64-core\N64System\N64System.h>
-#include <Project64-core\N64System\SystemGlobals.h>
+#include <Project64-core/N64System/N64System.h>
+#include <Project64-core/N64System/SystemGlobals.h>
+#include <Project64-core/Notification.h>
+#include <Project64-core/Settings/LoggingSettings.h>
+#include <Project64-core/Settings/SystemSettings.h>
 
 AudioInterfaceReg::AudioInterfaceReg(uint32_t * _AudioInterface) :
     AI_DRAM_ADDR_REG(_AudioInterface[0]),
@@ -304,7 +304,10 @@ void AudioInterfaceHandler::LenChanged()
             g_Plugins->Audio()->AiLenChanged();
             CPU_Usage.StartTimer(PreviousType);
         }
-        g_Plugins->Audio()->AiLenChanged();
+        else
+        {
+            g_Plugins->Audio()->AiLenChanged();
+        }
         WriteTrace(TraceAudio, TraceDebug, "Plugin AiLenChanged Done");
     }
     WriteTrace(TraceAudio, TraceDebug, "Done");

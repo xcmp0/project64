@@ -1,20 +1,18 @@
-#include "stdafx.h"
-
 #include "N64System.h"
+#include "N64Disk.h"
+#include "SystemGlobals.h"
 #include <Common/Util.h>
-#include <Project64-core/3rdParty/zip.h>
 #include <Project64-core/Debugger.h>
-#include <Project64-core/Logging.h>
 #include <Project64-core/N64System/Enhancement/Enhancements.h>
 #include <Project64-core/N64System/Mips/Disk.h>
-#include <Project64-core/N64System/Mips/Mempak.h>
-#include <Project64-core/N64System/Mips/R4300iInstruction.h>
+#include <Project64-core/N64System/Mips/R4300iRegisterName.h>
 #include <Project64-core/N64System/Mips/Transferpak.h>
-#include <Project64-core/N64System/N64Disk.h>
 #include <Project64-core/N64System/N64Rom.h>
-#include <Project64-core/N64System/SystemGlobals.h>
+#include <Project64-core/Notification.h>
+#include <Project64-core/Settings/SystemSettings.h>
 #include <float.h>
 #include <time.h>
+
 #if defined(ANDROID)
 #include <utime.h>
 #endif
@@ -32,7 +30,11 @@ CN64System::CN64System(CPlugins * Plugins, uint32_t randomizer_seed, bool SavesR
     //m_Cheats(m_MMU_VM),
     m_Reg(*this, m_SystemEvents),
     m_TLB(m_MMU_VM, m_Reg, m_Recomp),
+#if defined(__i386__) || defined(_M_IX86)
     m_OpCodes(*this, !SyncSystem && g_Settings->LoadDword(Game_CpuType) != CPU_Interpreter && g_GameSettings.core32Bit),
+#else
+    m_OpCodes(*this, false),
+#endif
     m_Recomp(nullptr),
     m_InReset(false),
     m_NextTimer(0),
@@ -42,6 +44,7 @@ CN64System::CN64System(CPlugins * Plugins, uint32_t randomizer_seed, bool SavesR
     m_PipelineStage(PIPELINE_STAGE_NORMAL),
     m_JumpToLocation(0),
     m_JumpDelayLocation(0),
+    m_BranchInDelaySlotPC(NoBranchInDelaySlot),
     m_TLBLoadAddress(0),
     m_TLBStoreAddress(0),
     m_SyncCount(0),
@@ -233,6 +236,10 @@ void CN64System::ExternalEvent(SystemEvent action)
     case SysEvent_Interrupt_VI:
     case SysEvent_Interrupt_PI:
     case SysEvent_Interrupt_DP:
+    case SysEvent_RspInterrupt:
+    case SysEvent_RspRun:
+    case SysEvent_RspProcessRdpList:
+    case SysEvent_RspSemaphoreWait:
     case SysEvent_ResetCPU_Hard:
     case SysEvent_ResetCPU_Soft:
     case SysEvent_CloseCPU:
@@ -1048,6 +1055,7 @@ void CN64System::ExecuteCPU()
 void CN64System::ExecuteInterpret()
 {
     SetActiveSystem();
+    m_MMU_VM.SetCacheEnabled(g_DebugSettings.emulateCache && !m_SyncSystem);
     m_OpCodes.ExecuteOps((uint32_t)-1);
 }
 
@@ -1158,6 +1166,7 @@ void CN64System::SyncSystem()
         ErrorFound = true;
     }
 #endif
+#if defined(__i386__) || defined(_M_IX86)
     if (g_GameSettings.core32Bit)
     {
         if ((uint32_t)m_Reg.m_PROGRAM_COUNTER != (uint32_t)m_SyncCPU->m_Reg.m_PROGRAM_COUNTER)
@@ -1181,6 +1190,7 @@ void CN64System::SyncSystem()
         }
     }
     else
+#endif
     {
         if (m_Reg.m_PROGRAM_COUNTER != m_SyncCPU->m_Reg.m_PROGRAM_COUNTER)
         {
@@ -1345,25 +1355,27 @@ void CN64System::DumpSyncErrors()
         {
             Error.LogF("PROGRAM_COUNTER 0x%08X%08X, 0x%08X%08X\r\n", (uint32_t)(m_Reg.m_PROGRAM_COUNTER >> 32), (uint32_t)m_Reg.m_PROGRAM_COUNTER, (uint32_t)(m_SyncCPU->m_Reg.m_PROGRAM_COUNTER >> 32), (uint32_t)m_SyncCPU->m_Reg.m_PROGRAM_COUNTER);
         }
+#if defined(__i386__) || defined(_M_IX86)
         if (g_GameSettings.core32Bit)
         {
             for (count = 0; count < 32; count++)
             {
                 if (m_Reg.m_GPR[count].UW[0] != m_SyncCPU->m_Reg.m_GPR[count].UW[0])
                 {
-                    Error.LogF("GPR[%s] 0x%08X%08X, 0x%08X%08X\r\n", CRegName::GPR[count],
+                    Error.LogF("GPR[%s] 0x%08X%08X, 0x%08X%08X\r\n", R4300iGPRName[count],
                                m_Reg.m_GPR[count].W[1], m_Reg.m_GPR[count].W[0],
                                m_SyncCPU->m_Reg.m_GPR[count].W[1], m_SyncCPU->m_Reg.m_GPR[count].W[0]);
                 }
             }
         }
         else
+#endif
         {
             for (count = 0; count < 32; count++)
             {
                 if (m_Reg.m_GPR[count].DW != m_SyncCPU->m_Reg.m_GPR[count].DW)
                 {
-                    Error.LogF("GPR[%s] 0x%08X%08X, 0x%08X%08X\r\n", CRegName::GPR[count],
+                    Error.LogF("GPR[%s] 0x%08X%08X, 0x%08X%08X\r\n", R4300iGPRName[count],
                                m_Reg.m_GPR[count].W[1], m_Reg.m_GPR[count].W[0],
                                m_SyncCPU->m_Reg.m_GPR[count].W[1], m_SyncCPU->m_Reg.m_GPR[count].W[0]);
                 }
@@ -1373,7 +1385,7 @@ void CN64System::DumpSyncErrors()
         {
             if (m_Reg.m_FPR[count].DW != m_SyncCPU->m_Reg.m_FPR[count].DW)
             {
-                Error.LogF("FPR[%s] 0x%08X%08X, 0x%08X%08X\r\n", CRegName::FPR[count],
+                Error.LogF("FPR[%s] 0x%08X%08X, 0x%08X%08X\r\n", R4300iFPRName[count],
                            m_Reg.m_FPR[count].W[1], m_Reg.m_FPR[count].W[0],
                            m_SyncCPU->m_Reg.m_FPR[count].W[1], m_SyncCPU->m_Reg.m_FPR[count].W[0]);
             }
@@ -1382,7 +1394,7 @@ void CN64System::DumpSyncErrors()
         {
             if (m_Reg.m_FPCR[count] != m_SyncCPU->m_Reg.m_FPCR[count])
             {
-                Error.LogF("FPCR[%s] 0x%08X, 0x%08X\r\n", CRegName::FPR_Ctrl[count],
+                Error.LogF("FPCR[%s] 0x%08X, 0x%08X\r\n", R4300iFPRCtrlName[count],
                            m_Reg.m_FPCR[count], m_SyncCPU->m_Reg.m_FPCR[count]);
             }
         }
@@ -1390,7 +1402,7 @@ void CN64System::DumpSyncErrors()
         {
             if (m_Reg.m_CP0[count] != m_SyncCPU->m_Reg.m_CP0[count])
             {
-                Error.LogF("CP0[%s] 0x%08X%08X, 0x%08X%08X\r\n", CRegName::Cop0[count],
+                Error.LogF("CP0[%s] 0x%08X%08X, 0x%08X%08X\r\n", R4300iCop0Name[count],
                            (uint32_t)(m_Reg.m_CP0[count] >> 32), (uint32_t)m_Reg.m_CP0[count], (uint32_t)(m_SyncCPU->m_Reg.m_CP0[count] >> 32), (uint32_t)(m_SyncCPU->m_Reg.m_CP0[count]));
             }
         }
@@ -1497,40 +1509,40 @@ void CN64System::DumpSyncErrors()
         Error.Log("\r\n");
         for (count = 0; count < 32; count++)
         {
-            Error.LogF("GPR[%s],         0x%08X%08X, 0x%08X%08X\r\n", CRegName::GPR[count],
+            Error.LogF("GPR[%s],         0x%08X%08X, 0x%08X%08X\r\n", R4300iGPRName[count],
                        m_Reg.m_GPR[count].W[1], m_Reg.m_GPR[count].W[0],
                        m_SyncCPU->m_Reg.m_GPR[count].W[1], m_SyncCPU->m_Reg.m_GPR[count].W[0]);
         }
         Error.Log("\r\n");
         for (count = 0; count < 32; count++)
         {
-            Error.LogF("FPR[%s],%*s0x%08X%08X, 0x%08X%08X\r\n", CRegName::FPR[count],
+            Error.LogF("FPR[%s],%*s0x%08X%08X, 0x%08X%08X\r\n", R4300iFPRName[count],
                        count < 10 ? 9 : 8, " ", m_Reg.m_FPR[count].W[1], m_Reg.m_FPR[count].W[0],
                        m_SyncCPU->m_Reg.m_FPR[count].W[1], m_SyncCPU->m_Reg.m_FPR[count].W[0]);
         }
         Error.Log("\r\n");
         for (count = 0; count < 32; count++)
         {
-            Error.LogF("FPR_S[%s],%*s%f, %f\r\n", CRegName::FPR[count],
+            Error.LogF("FPR_S[%s],%*s%f, %f\r\n", R4300iFPRName[count],
                        count < 10 ? 7 : 6, " ", *(m_Reg.m_FPR_S[count]), *(m_SyncCPU->m_Reg.m_FPR_S[count]));
         }
         Error.Log("\r\n");
         for (count = 0; count < 32; count++)
         {
-            Error.LogF("FPR_D[%s],%*s%f, %f\r\n", CRegName::FPR[count],
+            Error.LogF("FPR_D[%s],%*s%f, %f\r\n", R4300iFPRName[count],
                        count < 10 ? 7 : 6, " ", *(m_Reg.m_FPR_D[count]), *(m_SyncCPU->m_Reg.m_FPR_D[count]));
         }
         Error.Log("\r\n");
         for (count = 0; count < 32; count++)
         {
-            Error.LogF("CP0[%s] %*s0x%08X%08X, 0x%08X%08X\r\n", CRegName::Cop0[count], 12 - strlen(CRegName::Cop0[count]), "",
+            Error.LogF("CP0[%s] %*s0x%08X%08X, 0x%08X%08X\r\n", R4300iCop0Name[count], 12 - strlen(R4300iCop0Name[count]), "",
                        (uint32_t)(m_Reg.m_CP0[count] >> 32), (uint32_t)m_Reg.m_CP0[count], (uint32_t)(m_SyncCPU->m_Reg.m_CP0[count] >> 32), (uint32_t)(m_SyncCPU->m_Reg.m_CP0[count]));
         }
         Error.Log("\r\n");
         for (count = 0; count < 32; count++)
         {
-            Error.LogF("FPR_Ctrl[%s],%*s0x%08X, 0x%08X\r\n", CRegName::FPR_Ctrl[count],
-                       12 - strlen(CRegName::FPR_Ctrl[count]), "",
+            Error.LogF("FPR_Ctrl[%s],%*s0x%08X, 0x%08X\r\n", R4300iFPRCtrlName[count],
+                       12 - strlen(R4300iFPRCtrlName[count]), "",
                        m_Reg.m_FPCR[count], m_SyncCPU->m_Reg.m_FPCR[count]);
         }
         Error.Log("\r\n");
@@ -1539,8 +1551,8 @@ void CN64System::DumpSyncErrors()
                    m_SyncCPU->m_Reg.m_HI.UW[1], m_SyncCPU->m_Reg.m_HI.UW[0]);
         Error.LogF("LO                0x%08X%08X, 0x%08X%08X\r\n", m_Reg.m_LO.UW[1], m_Reg.m_LO.UW[0],
                    m_SyncCPU->m_Reg.m_LO.UW[1], m_SyncCPU->m_Reg.m_LO.UW[0]);
-        Error.LogF("CP0[%s],%*s0x%08X, 0x%08X\r\n", CRegName::Cop0[count],
-                   12 - strlen(CRegName::Cop0[count]), "",
+        Error.LogF("CP0[%s],%*s0x%08X, 0x%08X\r\n", R4300iCop0Name[count],
+                   12 - strlen(R4300iCop0Name[count]), "",
                    m_Reg.m_CP0[count], m_SyncCPU->m_Reg.m_CP0[count]);
 
         bool bHasTlb = false;
@@ -1640,6 +1652,7 @@ bool CN64System::SaveState()
         }
     }
 
+    m_MMU_VM.WriteBackDataCache();
     uint32_t RdramSize = m_MMU_VM.RdramSize();
     uint32_t MiInterReg = g_Reg->MI_INTR_REG;
     uint32_t NextViTimer = m_SystemTimer.GetTimer(CSystemTimer::ViTimer);
@@ -1857,6 +1870,7 @@ bool CN64System::LoadState(const char * FileName)
     old_status = m_Reg.VI_STATUS_REG;
     old_width = m_Reg.VI_WIDTH_REG;
     old_dacrate = m_Reg.AI_DACRATE_REG;
+    const uint32_t old_fr = m_Reg.STATUS_REGISTER.FR;
 
     CPath SaveFile(FileName);
 
@@ -2201,6 +2215,10 @@ bool CN64System::LoadState(const char * FileName)
     m_TLB.Reset(false);
     if (m_Recomp)
     {
+        if (old_fr != m_Reg.STATUS_REGISTER.FR)
+        {
+            m_Recomp->ResetRecompCode(true);
+        }
         m_Recomp->ResetFunctionTimes();
     }
     m_CPU_Usage.ResetTimers();
@@ -2288,7 +2306,7 @@ void CN64System::DelayedRelativeJump(uint64_t RelativeLocation)
     if (m_PipelineStage == PIPELINE_STAGE_JUMP)
     {
         m_PipelineStage = PIPELINE_STAGE_JUMP_DELAY_SLOT;
-        m_JumpDelayLocation = m_Reg.m_PROGRAM_COUNTER + RelativeLocation + 4;
+        m_JumpDelayLocation = m_JumpToLocation + RelativeLocation - 4;
     }
     else
     {
@@ -2297,16 +2315,30 @@ void CN64System::DelayedRelativeJump(uint64_t RelativeLocation)
     }
     if (m_Reg.m_PROGRAM_COUNTER == m_JumpToLocation)
     {
-        R4300iOpcode DelaySlot;
-        if (m_MMU_VM.MemoryValue32((uint32_t)(m_Reg.m_PROGRAM_COUNTER + 4), DelaySlot.Value) && !R4300iInstruction(m_Reg.m_PROGRAM_COUNTER, m_OpCodes.Opcode().Value).DelaySlotEffectsCompare(DelaySlot.Value))
+        uint32_t DelaySlot;
+        if (m_MMU_VM.MemoryValue32((uint32_t)(m_Reg.m_PROGRAM_COUNTER + 4), DelaySlot) && !m_OpCodes.Opcode().DelaySlotEffectsCompare(DelaySlot))
         {
             m_PipelineStage = PIPELINE_STAGE_PERMLOOP_DO_DELAY;
         }
     }
 }
 
+void CN64System::AnnulDelaySlot()
+{
+    if (m_PipelineStage == PIPELINE_STAGE_JUMP)
+    {
+        m_JumpToLocation += 4;
+    }
+    else
+    {
+        m_PipelineStage = PIPELINE_STAGE_JUMP;
+        m_JumpToLocation = m_Reg.m_PROGRAM_COUNTER + 8;
+    }
+}
+
 void CN64System::RefreshScreen()
 {
+    m_Plugins->RSP()->WaitForThread();
     PROFILE_TIMERS CPU_UsageAddr = Timer_None /*, ProfilingAddr = Timer_None*/;
     uint32_t VI_INTR_TIME = 500000;
 

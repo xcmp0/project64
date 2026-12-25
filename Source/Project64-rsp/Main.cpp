@@ -108,7 +108,7 @@ uint32_t AsciiToHex(char * HexValue)
     return Value;
 }
 
-void DisplayError(char * Message, ...)
+void DisplayError(const char * Message, ...)
 {
     char Msg[400];
     va_list ap;
@@ -608,6 +608,18 @@ BOOL CALLBACK ConfigDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM /*lParam
 	// DialogBox(hinstDLL, "RSPCONFIG", hWnd, ConfigDlgProc);
 	DialogBox(hinstDLL, "RSPCONFIG", GetForegroundWindow(), ConfigDlgProc);
 }*/
+
+/*
+Function: SetRspCallbacks
+Purpose: Called with the emulator callbacks when DoRspCycles is run on its own
+thread, and with nullptr when it is run on the emulation thread again.
+Input: The callbacks, or nullptr
+Output: None
+*/
+EXPORT void SetRspCallbacks(RSP_CALLBACKS * Callbacks)
+{
+    RspSetCallbacks(Callbacks);
+}
 
 EXPORT void EnableDebugging(int Enabled)
 {

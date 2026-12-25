@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Project64-core/N64System/Mips/R4300iOpcode.h>
+#include <Project64-core/N64System/Mips/R4300iInstruction.h>
 #include <Project64-core/N64System/Mips/Register.h>
 
 class CX86RecompilerOps;
@@ -20,7 +20,7 @@ public:
     void ExecuteOps(uint32_t Cycles);
     void InPermLoop();
 
-    R4300iOpcode Opcode(void) const
+    const R4300iInstruction & Opcode(void) const
     {
         return m_Opcode;
     }
@@ -109,6 +109,8 @@ private:
     void LWC1_32();
     void LLD();
     void LLD_32();
+    void SCD();
+    void SCD_32();
     void LDC1();
     void LDC1_32();
     void LD();
@@ -183,6 +185,7 @@ private:
     void REGIMM_BGEZL();
     void REGIMM_BLTZAL();
     void REGIMM_BGEZAL();
+    void REGIMM_BLTZALL();
     void REGIMM_BGEZALL();
     void REGIMM_TEQI();
     void REGIMM_TGEI();
@@ -203,6 +206,8 @@ private:
     void COP0_CO_TLBWR();
     void COP0_CO_TLBP();
     void COP0_CO_ERET();
+    void COP0_NOP();
+    void COP0_CO_NOP();
 
     // COP1 functions
     void CPO1_UNIMPLEMENTED_OP(void);
@@ -288,7 +293,7 @@ private:
     CRegisters & m_Reg;
     CTLB & m_TLB;
     CMipsMemoryVM & m_MMU;
-    R4300iOpcode m_Opcode;
+    R4300iInstruction m_Opcode;
     uint64_t & m_PROGRAM_COUNTER;
     MIPS_DWORD * m_GPR;
     MIPS_DWORD * m_FPR;
@@ -320,6 +325,10 @@ private:
     Func Jump_CoP2[32];
 
     bool TestCop1UsableException(void);
+    bool Test64BitInstructionException(void);
+    void TestInterruptPending(void);
+    uint32_t PartialWordOffset(uint64_t Address) const;
+    uint32_t PartialDoubleWordOffset(uint64_t Address) const;
     bool CheckFPUInput32(const uint32_t & Value);
     bool CheckFPUInputs32(const uint32_t & Value, const uint32_t & Value2);
     bool CheckFPUInput32Conv(const float & Value);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/CriticalSection.h>
+#include <Common/StdString.h>
 
 enum SystemEvent
 {
@@ -43,6 +44,10 @@ enum SystemEvent
     SysEvent_Interrupt_VI,
     SysEvent_Interrupt_PI,
     SysEvent_Interrupt_DP,
+    SysEvent_RspInterrupt,
+    SysEvent_RspRun,
+    SysEvent_RspProcessRdpList,
+    SysEvent_RspSemaphoreWait,
     SysEvent_ResetFunctionTimes,
     SysEvent_DumpFunctionTimes,
     SysEvent_ResetRecompilerCode,

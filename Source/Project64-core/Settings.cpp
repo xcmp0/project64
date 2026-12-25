@@ -1,28 +1,21 @@
-#include "stdafx.h"
-
-#include "Settings/SettingType/SettingsType-Application.h"
-#include "Settings/SettingType/SettingsType-ApplicationIndex.h"
-#include "Settings/SettingType/SettingsType-ApplicationPath.h"
-#include "Settings/SettingType/SettingsType-GameSetting.h"
-#include "Settings/SettingType/SettingsType-GameSettingIndex.h"
-#include "Settings/SettingType/SettingsType-RDB.h"
-#include "Settings/SettingType/SettingsType-RDBCpuType.h"
-#include "Settings/SettingType/SettingsType-RDBLinking.h"
-#include "Settings/SettingType/SettingsType-RDBOnOff.h"
-#include "Settings/SettingType/SettingsType-RDBRamSize.h"
-#include "Settings/SettingType/SettingsType-RDBSaveChip.h"
-#include "Settings/SettingType/SettingsType-RelativePath.h"
-#include "Settings/SettingType/SettingsType-RomDatabase.h"
-#include "Settings/SettingType/SettingsType-RomDatabaseIndex.h"
-#include "Settings/SettingType/SettingsType-RomDatabaseSetting.h"
-#include "Settings/SettingType/SettingsType-SelectedDirectory.h"
-#include "Settings/SettingType/SettingsType-TempBool.h"
-#include "Settings/SettingType/SettingsType-TempNumber.h"
-#include "Settings/SettingType/SettingsType-TempString.h"
-#include <Common/Platform.h>
+#include "Settings.h"
+#include "Notification.h"
+#include "TraceModulesProject64.h"
 #include <Common/Trace.h>
 #include <Project64-core/N64System/N64Types.h>
-#include <Project64-core/Settings.h>
+#include <Project64-core/Settings/SettingType/SettingsType-ApplicationPath.h>
+#include <Project64-core/Settings/SettingType/SettingsType-GameSetting.h>
+#include <Project64-core/Settings/SettingType/SettingsType-RDB.h>
+#include <Project64-core/Settings/SettingType/SettingsType-RDBCpuType.h>
+#include <Project64-core/Settings/SettingType/SettingsType-RDBLinking.h>
+#include <Project64-core/Settings/SettingType/SettingsType-RDBRamSize.h>
+#include <Project64-core/Settings/SettingType/SettingsType-RDBSaveChip.h>
+#include <Project64-core/Settings/SettingType/SettingsType-RelativePath.h>
+#include <Project64-core/Settings/SettingType/SettingsType-RomDatabaseSetting.h>
+#include <Project64-core/Settings/SettingType/SettingsType-SelectedDirectory.h>
+#include <Project64-core/Settings/SettingType/SettingsType-TempBool.h>
+#include <Project64-core/Settings/SettingType/SettingsType-TempNumber.h>
+#include <Project64-core/Settings/SettingType/SettingsType-TempString.h>
 
 CSettings * g_Settings = nullptr;
 
@@ -79,6 +72,9 @@ void CSettings::AddHowToHandleSetting(const char * BaseDirectory)
     AddHandler(Cmd_ShowHelp, new CSettingTypeTempBool(false));
     AddHandler(Cmd_RomFile, new CSettingTypeTempString(""));
     AddHandler(Cmd_ComboDiskFile, new CSettingTypeTempString(""));
+    AddHandler(Cmd_Headless, new CSettingTypeTempBool(false, "Headless"));
+    AddHandler(Cmd_ExitOnText, new CSettingTypeTempString(""));
+    AddHandler(Cmd_TimeoutSeconds, new CSettingTypeTempNumber(600));
 
     // Support files
     AddHandler(SupportFile_SettingsDirectory, new CSettingTypeTempString(""));
@@ -133,7 +129,7 @@ void CSettings::AddHowToHandleSetting(const char * BaseDirectory)
 
     AddHandler(Default_RDRamSizeUnknown, new CSettingTypeApplication("Defaults", "Unknown RDRAM Size", 0x800000u));
     AddHandler(Default_RDRamSizeKnown, new CSettingTypeApplication("Defaults", "Known RDRAM Size", 0x400000u));
-    AddHandler(Default_RspMultiThreaded, new CSettingTypeApplication("Defaults", "Rsp Multi Threaded Default", false));
+    AddHandler(Default_RspMultiThreaded, new CSettingTypeApplication("Defaults", "Rsp Multi Threaded Default", true));
     AddHandler(Default_UseHleGfx, new CSettingTypeApplication("Defaults", "HLE GFX Default", true));
     AddHandler(Default_ViRefreshRate, new CSettingTypeApplication("Defaults", "ViRefresh", 1500u));
     AddHandler(Default_AiCountPerBytes, new CSettingTypeApplication("Defaults", "AiCountPerBytes", 0u));
@@ -323,6 +319,7 @@ void CSettings::AddHowToHandleSetting(const char * BaseDirectory)
     AddHandler(Debugger_FpuExceptionInRecompiler, new CSettingTypeApplication("Debugger", "Fpu Exception In Recompiler", false));
     AddHandler(Debugger_BreakOnUnhandledMemory, new CSettingTypeApplication("Debugger", "Break On Unhandled Memory", false));
     AddHandler(Debugger_BreakOnAddressError, new CSettingTypeApplication("Debugger", "Break On Address Error", false));
+    AddHandler(Debugger_EmulateCache, new CSettingTypeApplication("Debugger", "Emulate Cache", false));
     AddHandler(Debugger_StepOnBreakOpCode, new CSettingTypeApplication("Debugger", "Step On Break OpCode", false));
     AddHandler(Debugger_ShowPifErrors, new CSettingTypeApplication("Debugger", "Show Pif Errors", false));
     AddHandler(Debugger_DisableGameFixes, new CSettingTypeApplication("Debugger", "Disable Game Fixes", false));

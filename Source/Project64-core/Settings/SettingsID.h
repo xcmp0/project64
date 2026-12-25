@@ -16,6 +16,9 @@ enum SettingID
     Cmd_RomFile,
     Cmd_ComboDiskFile,
     Cmd_ShowHelp,
+    Cmd_Headless,
+    Cmd_ExitOnText,
+    Cmd_TimeoutSeconds,
 
     // Support files
     SupportFile_SettingsDirectory,
@@ -247,6 +250,7 @@ enum SettingID
     Debugger_FpuExceptionInRecompiler,
     Debugger_BreakOnUnhandledMemory,
     Debugger_BreakOnAddressError,
+    Debugger_EmulateCache,
     Debugger_StepOnBreakOpCode,
     Debugger_ShowPifErrors,
     Debugger_RecordRecompilerAsm,

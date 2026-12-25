@@ -1,7 +1,7 @@
-#include "stdafx.h"
-
-#include <Project64-core/N64System/SystemGlobals.h>
-#include <Project64-core/Settings/GameSettings.h>
+#include "GameSettings.h"
+#include <Common/Trace.h>
+#include <Project64-core/Settings.h>
+#include <Project64-core/TraceModulesProject64.h>
 
 GameSettings g_GameSettings = {};
 
@@ -38,7 +38,9 @@ void RefreshGameSettings(void)
     g_GameSettings.delayDP = g_Settings->LoadBool(Game_DelayDP);
     g_GameSettings.fixedAudio = g_Settings->LoadBool(Game_FixedAudio);
     g_GameSettings.fullSpeed = g_Settings->LoadBool(Game_FullSpeed);
+#if defined(__i386__) || defined(_M_IX86)
     g_GameSettings.core32Bit = g_Settings->LoadBool(Game_32Bit);
+#endif
 #ifdef ANDROID
     g_GameSettings.fastSP = false;
 #else
