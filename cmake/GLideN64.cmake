@@ -85,6 +85,7 @@ if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     pj64_utf16_overlay(GLideN64 "${gln_rel}")
     target_link_libraries(GLideN64 PRIVATE GLideNUI-wtl pj64_png Threads::Threads opengl32 gdi32 winmm comctl32 comdlg32 ole32 shell32 uxtheme dwrite)
     pj64_plugin(GLideN64 GLideN64 GFX GLideN64)
+    set_target_properties(GLideN64 PROPERTIES CXX_STANDARD 17)
     # The settings by game, read from the plugin's directory
     add_custom_command(TARGET GLideN64 POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${GLIDEN64_DIR}/ini/GLideN64.custom.ini" "$<TARGET_FILE_DIR:GLideN64>")
@@ -112,4 +113,5 @@ else()
         $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Wno-c++11-narrowing> $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-narrowing>)
     target_link_libraries(GLideN64 PRIVATE EGL Threads::Threads ${CMAKE_DL_LIBS})
     pj64_plugin(GLideN64 GLideN64 GFX GLideN64)
+    set_target_properties(GLideN64 PROPERTIES CXX_STANDARD 17)
 endif()
