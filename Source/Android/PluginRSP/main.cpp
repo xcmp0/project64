@@ -116,3 +116,15 @@ void UseUnregisteredSetting(int /*SettingID*/)
 {
     g_Notify->BreakPoint(__FILE__, __LINE__);
 }
+
+/*
+Function: SetRspCallbacks
+Purpose: Called with the emulator callbacks when DoRspCycles is run on its own
+thread, and with nullptr when it is run on the emulation thread again.
+Input: The callbacks, or nullptr
+Output: None
+*/
+EXPORT void SetRspCallbacks(RSP_CALLBACKS * Callbacks)
+{
+    RspSetCallbacks(Callbacks);
+}

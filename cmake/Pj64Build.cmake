@@ -447,7 +447,7 @@ endfunction()
 # directory, and those of the settings API (Source/Settings)
 set(PJ64_EXPORTS_ALL GetDllInfo CloseDLL DllAbout DllConfig DllTest RomOpen RomClosed PluginLoaded
     SetSettingInfo SetSettingInfo2 SetSettingInfo3 SetSettingNotificationInfo SetPluginNotification)
-set(PJ64_EXPORTS_RSP InitiateRSP DoRspCycles EnableDebugging GetRspDebugInfo InitiateRSPDebugger)
+set(PJ64_EXPORTS_RSP InitiateRSP DoRspCycles EnableDebugging GetRspDebugInfo InitiateRSPDebugger SetRspCallbacks)
 set(PJ64_EXPORTS_GFX InitiateGFX CaptureScreen ChangeWindow DrawScreen DrawStatus MoveScreen ProcessDList
     ProcessRDPList ShowCFB SoftReset UpdateScreen ViStatusChanged ViWidthChanged ReadScreen ReadScreen2
     DllCrtFree GetVideoSize FBRead FBWrite FBGetFrameBufferInfo GetRomBrowserMenu OnRomBrowserMenuItem)
