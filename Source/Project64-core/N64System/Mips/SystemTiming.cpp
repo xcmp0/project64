@@ -34,7 +34,9 @@ void CSystemTimer::Reset()
 
 void CSystemTimer::SetTimer(TimerType Type, uint32_t Cycles, bool bRelative)
 {
-    Cycles *= g_GameSettings.overClockModifier;
+    // In 32 bits the time to COMPARE overflows with an overclock: the timer would fire every
+    // 2^32 / overClockModifier cycles, long before COUNT gets there
+    int64_t TimerCycles = (int64_t)Cycles * g_GameSettings.overClockModifier;
     if (Type >= MaxTimer || Type == UnknownTimer)
     {
         g_Notify->BreakPoint(__FILE__, __LINE__);
@@ -47,16 +49,16 @@ void CSystemTimer::SetTimer(TimerType Type, uint32_t Cycles, bool bRelative)
     {
         if (m_TimerDetatils[Type].Active)
         {
-            m_TimerDetatils[Type].CyclesToTimer += Cycles; // Add to the timer
+            m_TimerDetatils[Type].CyclesToTimer += TimerCycles; // Add to the timer
         }
         else
         {
-            m_TimerDetatils[Type].CyclesToTimer = (int64_t)Cycles - (int64_t)m_NextTimer; // Replace the new cycles
+            m_TimerDetatils[Type].CyclesToTimer = TimerCycles - (int64_t)m_NextTimer; // Replace the new cycles
         }
     }
     else
     {
-        m_TimerDetatils[Type].CyclesToTimer = (int64_t)Cycles - (int64_t)m_NextTimer; // Replace the new cycles
+        m_TimerDetatils[Type].CyclesToTimer = TimerCycles - (int64_t)m_NextTimer; // Replace the new cycles
     }
     FixTimers();
 }
@@ -72,7 +74,7 @@ uint32_t CSystemTimer::GetTimer(TimerType Type)
     {
         return 0;
     }
-    int64_t CyclesToTimer = m_TimerDetatils[Type].CyclesToTimer + m_NextTimer;
+    int64_t CyclesToTimer = (m_TimerDetatils[Type].CyclesToTimer + m_NextTimer) / g_GameSettings.overClockModifier;
     if (CyclesToTimer < 0)
     {
         return 0;
@@ -81,7 +83,7 @@ uint32_t CSystemTimer::GetTimer(TimerType Type)
     {
         return 0x7FFFFFFF;
     }
-    return (uint32_t)(CyclesToTimer / g_GameSettings.overClockModifier);
+    return (uint32_t)CyclesToTimer;
 }
 
 void CSystemTimer::StopTimer(TimerType Type)
@@ -104,6 +106,8 @@ void CSystemTimer::FixTimers()
     m_inFixTimer = true;
 
     UpdateTimers();
+    // The cycles of an overclocked CPU that do not make up a whole count yet
+    int32_t Uncounted = m_LastUpdate - m_NextTimer;
     if (GetTimer(CompareTimer) > 0x60000000)
     {
         SetCompareTimer();
@@ -147,17 +151,18 @@ void CSystemTimer::FixTimers()
         }
         m_TimerDetatils[count].CyclesToTimer -= m_NextTimer;
     }
-    m_LastUpdate = m_NextTimer;
+    m_LastUpdate = m_NextTimer + Uncounted;
     m_inFixTimer = false;
 }
 
 void CSystemTimer::UpdateTimers()
 {
-    int TimeTaken = (m_LastUpdate - m_NextTimer) / g_GameSettings.overClockModifier;
+    int Elapsed = m_LastUpdate - m_NextTimer;
+    int TimeTaken = Elapsed / (int)g_GameSettings.overClockModifier;
     if (TimeTaken != 0)
     {
         int32_t random, wired;
-        m_LastUpdate = m_NextTimer;
+        m_LastUpdate = m_NextTimer + Elapsed % (int)g_GameSettings.overClockModifier;
         m_Reg.COUNT_REGISTER = (uint32_t)(m_Reg.COUNT_REGISTER + TimeTaken);
         random = (uint32_t)m_Reg.RANDOM_REGISTER - ((TimeTaken * g_GameSettings.overClockModifier) / g_GameSettings.countPerOp);
         wired = (uint32_t)m_Reg.WIRED_REGISTER;

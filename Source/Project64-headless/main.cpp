@@ -52,6 +52,8 @@ const char Usage[] =
     "  --cpu <core>         interpreter, recompiler or sync (both, compared);\n"
     "                       default: the game's setting\n"
     "  --seed <n>           seed of the DMA timing jitter (default 0)\n"
+    "  --overclock <n>      instructions the CPU does in the time of one, 1 to 100;\n"
+    "                       default: the game's setting\n"
     "  --rsp-gfx <mode>     hle: display lists go to the graphics plugin; lle: the\n"
     "                       RSP runs the microcode, the plugin gets RDP lists;\n"
     "                       default: the game's setting\n"
@@ -85,6 +87,7 @@ struct Options
     uint32_t DumpEvery = 0;
     uint32_t Frames = 600;
     uint32_t Seed = 0;
+    uint32_t OverClock = 0; // 0: the game's setting
     uint32_t Timeout = 0;
     bool Verbose = false;
     bool KeepGoing = false;
@@ -311,6 +314,10 @@ bool ParseOptions(int argc, char ** argv)
         else if (Option == "--seed")
         {
             ok = ParseNumber(Value, g_Options.Seed);
+        }
+        else if (Option == "--overclock")
+        {
+            ok = ParseNumber(Value, g_Options.OverClock) && g_Options.OverClock >= 1 && g_Options.OverClock <= 100;
         }
         else if (Option == "--rsp-gfx")
         {
@@ -605,6 +612,10 @@ int Run(void)
     if (!g_Options.RspGfx.empty())
     {
         g_Settings->SaveBool(Game_UseHleGfx, g_Options.RspGfx == "hle");
+    }
+    if (g_Options.OverClock != 0)
+    {
+        g_Settings->SaveDword(Game_OverClockModifier, g_Options.OverClock);
     }
     if (!g_Options.DumpDir.empty())
     {

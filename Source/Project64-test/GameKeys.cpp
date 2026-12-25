@@ -35,10 +35,10 @@ std::string ReadText(const fs::path & File)
 } // namespace
 
 // A minimal big-endian (.z64) image: header CRCs, internal name and country,
-// and boot code (run from DMEM at A4000040) that puts a counting loop at
-// 80000400 and jumps to it. Filler after the code gives the boot area the
+// and boot code (run from DMEM at A4000040) that puts a counting loop, or one
+// that does nothing (Idle), at 80000400 and jumps to it. Filler after the code gives the boot area the
 // word sum of a CIC-NUS-6102 boot, so the core knows the chip.
-void WriteTestRom(const fs::path & File, uint32_t Crc1, uint32_t Crc2)
+void WriteTestRom(const fs::path & File, uint32_t Crc1, uint32_t Crc2, bool Idle)
 {
     std::vector<uint8_t> Image(0x101000, 0);
     const uint8_t Magic[4] = {0x80, 0x37, 0x12, 0x40};
@@ -51,7 +51,7 @@ void WriteTestRom(const fs::path & File, uint32_t Crc1, uint32_t Crc2)
     const char Name[20] = {'T', 'E', 'S', 'T', 'G', 'A', 'M', 'E', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
     std::copy(Name, Name + 20, Image.begin() + 0x20);
     Image[0x3E] = 'J';
-    const uint32_t Boot[] = {
+    uint32_t Boot[] = {
         0x3C088000, // lui t0, 0x8000
         0x3C09256B, // lui t1, 0x256B         t1 = addiu t3, t3, 1
         0x35290001, // ori t1, t1, 0x0001
@@ -64,6 +64,13 @@ void WriteTestRom(const fs::path & File, uint32_t Crc1, uint32_t Crc2)
         0x01400008, // jr t2
         0x00000000, // nop
     };
+    if (Idle)
+    {
+        Boot[1] = 0x3C091000; // lui t1, 0x1000         t1 = b 0x80000400
+        Boot[2] = 0x3529FFFF; // ori t1, t1, 0xFFFF
+        Boot[4] = 0x3C090000; // lui t1, 0              t1 = nop
+        Boot[5] = 0x35290000; // ori t1, t1, 0
+    }
     uint64_t Missing = 0x000000D057C85244;
     size_t Offset = 0x40;
     for (size_t i = 0; i < sizeof(Boot) / sizeof(Boot[0]) || Missing != 0; i++, Offset += 4)

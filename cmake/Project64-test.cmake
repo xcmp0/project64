@@ -14,7 +14,8 @@ if(TARGET Project64-headless)
     # plugins, from the build tree as its base directory
     set(headless_dir "${PROJECT_BINARY_DIR}/test/headless")
     add_test(NAME headless-rom COMMAND Project64-test make-rom "${headless_dir}/loop.z64")
-    set_tests_properties(headless-rom PROPERTIES FIXTURES_SETUP headless)
+    add_test(NAME headless-idle-rom COMMAND Project64-test make-idle-rom "${headless_dir}/idle.z64")
+    set_tests_properties(headless-rom headless-idle-rom PROPERTIES FIXTURES_SETUP headless)
     # The x64 recompiler on its own and checked against the interpreter (sync)
     set(headless_cpus interpreter)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
@@ -29,6 +30,14 @@ if(TARGET Project64-headless)
         set_tests_properties(headless-${cpu} PROPERTIES
             FIXTURES_REQUIRED headless RESOURCE_LOCK headless-basedir TIMEOUT 120)
     endforeach()
+
+    # An idle loop with an overclocked CPU: 100 s of the machine, in which COUNT passes 2^31. The idle
+    # loop is skipped all the time, or the run takes many times as long as the limit
+    add_test(NAME headless-overclock COMMAND Project64-headless --frames 6000 --cpu interpreter --overclock 64
+        --gfx GFX/Project64-Video-Null.so --rsp RSP/Project64-RSP.so
+        --audio Audio/Project64-Audio-Wav.so --input Input/Project64-Input-Script.so "${headless_dir}/idle.z64")
+    set_tests_properties(headless-overclock PROPERTIES
+        FIXTURES_REQUIRED headless RESOURCE_LOCK headless-basedir TIMEOUT 15)
 
     # GLideN64 offscreen (EGL): the context starts and ReadScreen answers
     if(TARGET GLideN64)
